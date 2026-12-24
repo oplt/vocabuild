@@ -8,7 +8,7 @@ import type {
   LookupResult,
   LookupSuccessResponse,
   OpenHistoryDrawerResponse,
-  SpeakDutchResponse,
+  SpeakResponse,
   TargetLang,
   TestConnectionResponse,
 } from '../lib/types';
@@ -255,7 +255,7 @@ async function ensureOffscreenDocument(): Promise<void> {
       .createDocument({
         url: OFFSCREEN_DOCUMENT_PATH,
         reasons: ['AUDIO_PLAYBACK'],
-        justification: 'Play Dutch pronunciation audio from Google Translate TTS.',
+        justification: 'Play pronunciation audio from Google Translate TTS.',
       })
       .finally(() => {
         creatingOffscreen = null;
@@ -265,17 +265,19 @@ async function ensureOffscreenDocument(): Promise<void> {
   await creatingOffscreen;
 }
 
-async function handleSpeakDutch(message: Record<string, unknown>): Promise<SpeakDutchResponse> {
+async function handleSpeak(message: Record<string, unknown>): Promise<SpeakResponse> {
   const text = typeof message.text === 'string' ? message.text.trim() : '';
+  const lang = typeof message.lang === 'string' && message.lang.trim() ? message.lang.trim() : 'nl';
   if (!text) {
     return { ok: false, error: 'There is no text to pronounce.' };
   }
 
   await ensureOffscreenDocument();
   const response = (await chrome.runtime.sendMessage({
-    type: 'OFFSCREEN_SPEAK_DUTCH',
+    type: 'OFFSCREEN_SPEAK',
     text,
-  })) as SpeakDutchResponse | undefined;
+    lang,
+  })) as SpeakResponse | undefined;
 
   if (!response) {
     return { ok: false, error: 'Pronunciation player did not respond.' };
@@ -283,14 +285,14 @@ async function handleSpeakDutch(message: Record<string, unknown>): Promise<Speak
   return response;
 }
 
-async function handleStopSpeakDutch(): Promise<SpeakDutchResponse> {
+async function handleStopSpeak(): Promise<SpeakResponse> {
   if (!(await hasOffscreenDocument())) {
     return { ok: true };
   }
 
   const response = (await chrome.runtime.sendMessage({
     type: 'OFFSCREEN_STOP_SPEAK',
-  })) as SpeakDutchResponse | undefined;
+  })) as SpeakResponse | undefined;
 
   return response ?? { ok: true };
 }
@@ -347,8 +349,8 @@ chrome.runtime.onMessage.addListener(
       return true;
     }
 
-    if (message.type === 'SPEAK_DUTCH') {
-      void handleSpeakDutch(message)
+    if (message.type === 'SPEAK') {
+      void handleSpeak(message)
         .then((response) => sendResponse(response))
         .catch((error: unknown) => {
           console.error('[Vocabuild] Unexpected pronunciation error.', error);
@@ -358,13 +360,13 @@ chrome.runtime.onMessage.addListener(
               error instanceof Error
                 ? error.message
                 : 'Could not play pronunciation audio.',
-          } satisfies SpeakDutchResponse);
+          } satisfies SpeakResponse);
         });
       return true;
     }
 
-    if (message.type === 'STOP_SPEAK_DUTCH') {
-      void handleStopSpeakDutch()
+    if (message.type === 'STOP_SPEAK') {
+      void handleStopSpeak()
         .then((response) => sendResponse(response))
         .catch((error: unknown) => {
           console.error('[Vocabuild] Unexpected stop-pronunciation error.', error);
@@ -374,7 +376,7 @@ chrome.runtime.onMessage.addListener(
               error instanceof Error
                 ? error.message
                 : 'Could not stop pronunciation audio.',
-          } satisfies SpeakDutchResponse);
+          } satisfies SpeakResponse);
         });
       return true;
     }

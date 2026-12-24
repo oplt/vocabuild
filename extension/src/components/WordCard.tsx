@@ -16,6 +16,7 @@ import { SpeakButton } from './SpeakButton';
 
 interface WordCardFrameProps {
   word: string;
+  lang?: string;
   onClose: () => void;
   cardRef?: Ref<HTMLDivElement>;
   maxHeight: number;
@@ -28,6 +29,7 @@ interface WordCardFrameProps {
  */
 export function WordCardFrame({
   word,
+  lang = 'nl',
   onClose,
   cardRef,
   maxHeight,
@@ -81,14 +83,14 @@ export function WordCardFrame({
           <Typography
             variant="h5"
             component="h2"
-            lang="nl"
+            lang={lang}
             sx={{ mt: 0.1, color: 'text.primary', overflowWrap: 'anywhere' }}
           >
             {word}
           </Typography>
         </Box>
 
-        <SpeakButton text={word} label="Listen to this word" />
+        <SpeakButton text={word} label="Listen to this word" lang={lang} />
         <IconButton
           type="button"
           size="small"
@@ -205,6 +207,7 @@ export function WordCard({
   return (
     <WordCardFrame
       word={data.word}
+      lang={data.language}
       onClose={onClose}
       cardRef={cardRef}
       maxHeight={maxHeight}
@@ -430,7 +433,7 @@ export function WordCard({
       </Box>
 
 
-      <ExampleList examples={data.examples} word={data.word} />
+      <ExampleList examples={data.examples} word={data.word} language={data.language} />
 
       <Box
         sx={{

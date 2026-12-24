@@ -1,4 +1,17 @@
-export type TargetLang = 'en' | 'nl';
+export const TARGET_LANGS = [
+  'en',
+  'nl',
+  'de',
+  'fr',
+  'es',
+  'it',
+  'pt',
+  'ar',
+  'zh',
+  'ru',
+] as const;
+
+export type TargetLang = (typeof TARGET_LANGS)[number];
 
 export interface Meaning {
   part_of_speech: string;
@@ -7,7 +20,7 @@ export interface Meaning {
 }
 
 export interface Example {
-  dutch: string;
+  sentence: string;
   translation: string;
 }
 
@@ -125,15 +138,16 @@ export type OpenHistoryDrawerResponse =
   | { ok: true }
   | { ok: false; error: LookupErrorPayload };
 
-export interface SpeakDutchMessage {
-  type: 'SPEAK_DUTCH';
+export interface SpeakMessage {
+  type: 'SPEAK';
   text: string;
+  lang?: string;
 }
 
-export interface StopSpeakDutchMessage {
-  type: 'STOP_SPEAK_DUTCH';
+export interface StopSpeakMessage {
+  type: 'STOP_SPEAK';
 }
 
-export type SpeakDutchResponse =
+export type SpeakResponse =
   | { ok: true }
   | { ok: false; error: string };

@@ -1,22 +1,28 @@
 import { DEFAULT_BASE_URL, isValidBackendUrl, normalizeBaseUrl } from './api';
-import type { Settings, TargetLang } from './types';
+import { TARGET_LANGS, type Settings, type TargetLang } from './types';
 
 export const DEFAULT_SETTINGS: Settings = {
   targetLang: 'en',
   apiBaseUrl: DEFAULT_BASE_URL,
 };
 
+const langDisplay = new Intl.DisplayNames(['en'], { type: 'language' });
+
+export function getLanguageName(targetLang: TargetLang): string {
+  return langDisplay.of(targetLang) ?? 'English';
+}
+
 export const TARGET_LANG_OPTIONS: ReadonlyArray<{
   value: TargetLang;
   label: string;
   translationLabel: string;
-}> = [
-  { value: 'en', label: 'English', translationLabel: 'English' },
-  { value: 'nl', label: 'Nederlands', translationLabel: 'Nederlands' },
-];
+}> = TARGET_LANGS.map((value) => {
+  const label = value === 'nl' ? 'Nederlands' : (langDisplay.of(value) ?? value.toUpperCase());
+  return { value, label, translationLabel: label };
+});
 
 export function isTargetLang(value: unknown): value is TargetLang {
-  return value === 'en' || value === 'nl';
+  return typeof value === 'string' && (TARGET_LANGS as readonly string[]).includes(value);
 }
 
 export function getTargetLangLabel(targetLang: TargetLang): string {

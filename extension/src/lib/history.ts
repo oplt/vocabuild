@@ -136,7 +136,7 @@ let writeQueue: Promise<void> = Promise.resolve();
 
 /**
  * Records a successful lookup in history (newest first, case-insensitive
- * Dutch deduplication, capped at 1000 words).
+ * case-insensitive deduplication, capped at 1000 words).
  */
 export function recordHistory(
   word: string,

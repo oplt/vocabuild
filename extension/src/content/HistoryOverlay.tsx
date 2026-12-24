@@ -251,7 +251,7 @@ export function HistoryOverlay({
             </Typography>
           ) : entries.length === 0 ? (
             <Typography variant="body2" color="text.secondary" sx={{ p: 2, lineHeight: 1.5 }}>
-              No words looked up yet. Select a Dutch word on any page to see it here.
+              No words looked up yet. Select a word on any page to see it here.
             </Typography>
           ) : (
             <List disablePadding aria-label="Looked-up words">

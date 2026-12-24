@@ -99,7 +99,7 @@ app = FastAPI(
     title="Vocabuild API",
     version="1.0.0",
     description=(
-        "Local backend for the Vocabuild browser extension. Looks up Dutch "
+        "Local backend for the Vocabuild browser extension. Looks up words "
         "definitions on Wiktionary and asks Groq for five fresh, context-matched "
         "example sentences with translations."
     ),
@@ -136,7 +136,7 @@ def health() -> HealthResponse:
     "/lookup",
     response_model=LookupResponse,
     tags=["lookup"],
-    summary="Look up a Dutch word and generate five context-matched examples",
+    summary="Look up a word and generate five context-matched examples",
 )
 def lookup(request: LookupRequest) -> LookupResponse:
     started_at = time.perf_counter()
@@ -198,7 +198,7 @@ def lookup(request: LookupRequest) -> LookupResponse:
         meanings=meanings,
         examples=[
             Example(
-                dutch=example.dutch,
+                sentence=example.sentence,
                 translation=example.translation,
                 label=example.label.strip() or DEFAULT_EXAMPLE_LABELS[index],
             )

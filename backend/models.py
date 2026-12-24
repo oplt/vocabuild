@@ -7,7 +7,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-TargetLang = Literal["en", "nl"]
+TargetLang = Literal["en", "nl", "de", "fr", "es", "it", "pt", "ar", "zh", "ru"]
 
 # The five pedagogical example types, in the order the prompt requests them.
 # The UI uses these labels and falls back to them when an older cached example
@@ -98,11 +98,11 @@ class Meaning(BaseModel):
 
 
 class Example(BaseModel):
-    """A Dutch example sentence, its translation and its pedagogical focus."""
+    """An example sentence, its translation and its pedagogical focus."""
 
     model_config = ConfigDict(str_strip_whitespace=True)
 
-    dutch: str = Field(min_length=1, max_length=600)
+    sentence: str = Field(min_length=1, max_length=600)
     translation: str = Field(min_length=1, max_length=600)
     # e.g. "Semantic clarity". Older cached results may not have a label; the
     # backend fills the standard label by position in that case.
@@ -114,18 +114,18 @@ class WordEntry(BaseModel):
 
     model_config = ConfigDict(str_strip_whitespace=True)
 
-    # Dutch display label, e.g. "Werkwoord", "Zelfstandig naamwoord".
+    #  display label, e.g. "Werkwoord", "Zelfstandig naamwoord".
     part_of_speech: str = Field(min_length=1, max_length=64)
     cefr: str = Field(min_length=2, max_length=2)
     # English grammatical mood for verbs ("indicative", ...) or "" if n/a.
     mood: str = Field(default="", max_length=64)
-    # Dutch transitivity label ("onovergankelijk", ...) or "" if n/a.
+    #  transitivity label ("onovergankelijk", ...) or "" if n/a.
     transitivity: str = Field(default="", max_length=64)
-    # Dutch register label ("neutraal", "informeel", "formeel", ...).
+    #  register label ("neutraal", "informeel", "formeel", ...).
     register: str = Field(default="", max_length=64)
-    # Concise Dutch definition of the contextual sense.
+    # Concise  definition of the contextual sense.
     definition: str = Field(min_length=1, max_length=600)
-    # English glosses (en) or simpler Dutch paraphrases (nl).
+    # English glosses (en) or simpler paraphrases (nl).
     equivalents: list[str] = Field(default_factory=list)
     # Present singular, past singular, perfect (verbs only; [] otherwise).
     conjugation: list[str] = Field(default_factory=list)
@@ -197,7 +197,7 @@ class GroqSenseResponse(BaseModel):
     @field_validator("examples")
     @classmethod
     def first_five_examples_must_be_distinct(cls, examples: list[Example]) -> list[Example]:
-        normalized = [" ".join(example.dutch.casefold().split()) for example in examples[:5]]
+        normalized = [" ".join(example.sentence.casefold().split()) for example in examples[:5]]
         if len(set(normalized)) != len(normalized):
             raise ValueError("the first five examples must be different sentences")
         return examples

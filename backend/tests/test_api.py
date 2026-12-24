@@ -49,7 +49,7 @@ def _example_payload(
         "examples": [
             {
                 "label": labels[index] if labels is not None else "",
-                "dutch": f"Voorbeeldzin nummer {index + 1} met volstaan.",
+                "sentence": f"Voorbeeldzin nummer {index + 1} met volstaan.",
                 "translation": f"{translation} {index + 1}",
             }
             for index in range(count)
@@ -174,7 +174,7 @@ def test_lookup_success_and_cache_hit(monkeypatch: pytest.MonkeyPatch) -> None:
         }
     ]
     assert len(payload["examples"]) == 5
-    assert payload["examples"][0]["dutch"].startswith("Voorbeeldzin nummer 1")
+    assert payload["examples"][0]["sentence"].startswith("Voorbeeldzin nummer 1")
     assert [example["label"] for example in payload["examples"]] == list(
         DEFAULT_EXAMPLE_LABELS
     )
@@ -274,7 +274,7 @@ def test_lookup_rate_limit_returns_429_with_retry_after(
 
 
 def test_lookup_validation_errors_return_422() -> None:
-    response = client.post("/lookup", json=_request_body(target_lang="fr"))
+    response = client.post("/lookup", json=_request_body(target_lang="xx"))
     assert response.status_code == 422
 
     response = client.post("/lookup", json=_request_body(word="   ", sentence=""))
@@ -382,30 +382,15 @@ def test_groq_prompt_and_request_shape(monkeypatch: pytest.MonkeyPatch) -> None:
     }
 
     system_prompt = call["messages"][0]["content"]
-    assert "You are a senior Dutch tutor" in system_prompt
+    assert "You are a senior multilingual vocabulary tutor" in system_prompt
     assert "3. Common collocation (B2)" in system_prompt
     assert "3. Translate each example sentence into en." not in system_prompt
-    assert "a natural English translation that stays faithful to the Dutch" in system_prompt
+    assert "a natural English translation that stays faithful to the source sentence" in system_prompt
     assert "LEXICAL PROFILE" in system_prompt
     assert "Prioritise collocations over isolated synonyms" in system_prompt
     assert "at most 3 frequent, natural word combinations" in system_prompt
     assert "Semantic clarity" in system_prompt
     assert "Advanced application" in system_prompt
-
-
-def test_groq_dutch_prompt_asks_for_dutch_paraphrases(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    fake_client = FakeGroqClient([_fake_completion(_labelled_payload())])
-    monkeypatch.setattr(groq_service, "_build_client", lambda: fake_client)
-
-    groq_service.generate_examples("volstaan", "Een korte uitleg volstaat.", "nl")
-
-    call = fake_client.completions.calls[0]
-    system_prompt = call["messages"][0]["content"]
-    assert "a simpler Dutch paraphrase of the sentence (not English)" in system_prompt
-    assert "natural English translation" not in system_prompt
-    assert 'when target_lang is "nl"' in system_prompt
 
 
 def test_non_gpt_oss_model_uses_json_object_mode(
@@ -534,7 +519,7 @@ def test_groq_trims_more_than_five_examples(monkeypatch: pytest.MonkeyPatch) -> 
 def test_groq_rejects_original_sentence_and_retries(monkeypatch: pytest.MonkeyPatch) -> None:
     original = "Een korte uitleg volstaat."
     payload = _labelled_payload()
-    payload["examples"][2]["dutch"] = original
+    payload["examples"][2]["sentence"] = original
     fake_client = FakeGroqClient(
         [_fake_completion(payload), _fake_completion(_labelled_payload())]
     )
@@ -569,7 +554,7 @@ def test_groq_fails_cleanly_after_second_invalid_response(
 
 def test_groq_duplicate_examples_are_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
     payload = _labelled_payload()
-    payload["examples"][4]["dutch"] = payload["examples"][0]["dutch"]
+    payload["examples"][4]["sentence"] = payload["examples"][0]["sentence"]
     fake_client = FakeGroqClient([_fake_completion(payload), _fake_completion(payload)])
     monkeypatch.setattr(groq_service, "_build_client", lambda: fake_client)
 

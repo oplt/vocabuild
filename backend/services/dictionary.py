@@ -21,7 +21,7 @@ except ImportError:  # pragma: no cover - exercised by ``uvicorn main:app``
 logger = logging.getLogger(__name__)
 
 WIKTIONARY_DEFINITION_URL = "https://en.wiktionary.org/api/rest_v1/page/definition/{word}"
-DEFAULT_USER_AGENT = "Vocabuild/1.0 (Dutch vocabulary browser extension; local development)"
+DEFAULT_USER_AGENT = "Vocabuild/1.0 (Multilingual vocabulary browser extension; local development)"
 HTTP_TIMEOUT_SECONDS = 4.0
 MAX_MEANINGS = 6
 MAX_DEFINITION_CHARS = 600
@@ -209,7 +209,7 @@ def _resolve_wiktionary_meanings(
 
 
 def lookup_word(word: str) -> list[Meaning]:
-    """Return up to six meanings for a Dutch word.
+    """Return up to six meanings for a word.
 
     An empty list means there is no entry. ``DictionaryUnavailable`` means the
     lookup failed temporarily and the result should not be cached.

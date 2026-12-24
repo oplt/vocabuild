@@ -2,26 +2,25 @@
 import { useEffect, useRef, useState } from 'react';
 import { CircularProgress, IconButton } from '@mui/material';
 import { Volume2, VolumeX } from 'lucide-react';
-import type { SpeakDutchResponse } from '../lib/types';
+import type { SpeakResponse } from '../lib/types';
 
-function speakWithBrowserVoice(value: string): boolean {
+function speakWithBrowserVoice(value: string, lang: string): boolean {
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
     return false;
   }
 
+  const prefix = lang.toLowerCase().split('-')[0] || 'nl';
   const synth = window.speechSynthesis;
   const voices = synth
     .getVoices()
-    .filter((v) => v.lang.toLowerCase().startsWith('nl'));
+    .filter((v) => v.lang.toLowerCase().startsWith(prefix));
 
   if (voices.length === 0) {
     return false;
   }
 
   const selectedVoice =
-    voices.find((v) => v.lang === 'nl-BE') ??
-    voices.find((v) => v.name.includes('Google')) ??
-    voices[0];
+    voices.find((v) => v.name.includes('Google')) ?? voices[0];
   if (!selectedVoice) {
     return false;
   }
@@ -43,9 +42,11 @@ function speakWithBrowserVoice(value: string): boolean {
 export function SpeakButton({
   text,
   label,
+  lang = 'nl',
 }: {
   text: string;
   label: string;
+  lang?: string;
 }) {
   const [status, setStatus] = useState<'idle' | 'playing' | 'error'>('idle');
   const [errorText, setErrorText] = useState<string | null>(null);
@@ -95,9 +96,10 @@ export function SpeakButton({
 
     try {
       const response = (await chrome.runtime.sendMessage({
-        type: 'SPEAK_DUTCH',
+        type: 'SPEAK',
         text: value,
-      })) as SpeakDutchResponse | undefined;
+        lang,
+      })) as SpeakResponse | undefined;
 
       if (requestIdRef.current !== requestId) return;
 
@@ -109,7 +111,7 @@ export function SpeakButton({
       const message = response?.error ?? 'Google Translate pronunciation failed.';
       console.warn('Google TTS failed:', message);
 
-      if (speakWithBrowserVoice(value)) {
+      if (speakWithBrowserVoice(value, lang)) {
         setStatus('idle');
         return;
       }
@@ -122,7 +124,7 @@ export function SpeakButton({
         error instanceof Error ? error.message : 'Google Translate pronunciation failed.';
       console.warn('Google TTS failed:', message);
 
-      if (speakWithBrowserVoice(value)) {
+      if (speakWithBrowserVoice(value, lang)) {
         setStatus('idle');
         return;
       }

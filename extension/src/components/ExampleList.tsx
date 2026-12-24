@@ -8,6 +8,7 @@ import { SpeakButton } from './SpeakButton';
 interface ExampleListProps {
   examples: Example[];
   word: string;
+  language?: string;
 }
 
 function highlight(text: string, word: string) {
@@ -52,7 +53,7 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
   }
 }
 
-export function ExampleList({ examples, word }: ExampleListProps) {
+export function ExampleList({ examples, word, language = 'nl' }: ExampleListProps) {
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
   const resetTimer = useRef<number | null>(null);
 
@@ -66,7 +67,7 @@ export function ExampleList({ examples, word }: ExampleListProps) {
   );
 
   const handleCopy = async (index: number, example: Example) => {
-    const copied = await copyTextToClipboard(`${example.dutch}\n${example.translation}`);
+    const copied = await copyTextToClipboard(`${example.sentence}\n${example.translation}`);
     if (!copied) return;
 
     setCopiedIndex(index);
@@ -86,7 +87,7 @@ export function ExampleList({ examples, word }: ExampleListProps) {
         const copied = copiedIndex === index;
         return (
           <ListItem
-            key={`${index}-${example.dutch.slice(0, 32)}`}
+            key={`${index}`}
             disableGutters
             sx={{
               alignItems: 'flex-start',
@@ -114,7 +115,7 @@ export function ExampleList({ examples, word }: ExampleListProps) {
               <Typography
                 component="p"
                 variant="body2"
-                lang="nl"
+                lang={language}
                 sx={{
                   fontWeight: 650,
                   color: 'text.primary',
@@ -122,7 +123,7 @@ export function ExampleList({ examples, word }: ExampleListProps) {
                   overflowWrap: 'anywhere',
                 }}
               >
-                {highlight(example.dutch, word)}
+                {highlight(example.sentence, word)}
               </Typography>
               <Typography
                 component="p"
@@ -133,7 +134,7 @@ export function ExampleList({ examples, word }: ExampleListProps) {
                 {example.translation}
               </Typography>
             </Box>
-            <SpeakButton text={example.dutch} label="Listen to this sentence" />
+            <SpeakButton text={example.sentence} label="Listen to this sentence" lang={language} />
             <IconButton
               size="small"
               aria-label={copied ? 'Example copied' : 'Copy example and translation'}

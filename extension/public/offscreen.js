@@ -1,8 +1,8 @@
 /**
- * Offscreen audio player for Dutch pronunciation.
+ * Offscreen audio player for pronunciation.
  *
  * Runs in an extension document so playback works even when the host page has
- * a restrictive CSP, or when the browser has no local Dutch speech voice.
+ * a restrictive CSP, or when the browser has no local speech voice.
  */
 const TTS_ENDPOINT = 'https://translate.google.com/translate_tts';
 const MAX_CHUNK_LENGTH = 180;
@@ -61,11 +61,11 @@ function stopActiveSession() {
   }
 }
 
-async function fetchChunkAudio(text) {
+async function fetchChunkAudio(text, lang) {
   const params = new URLSearchParams({
     ie: 'UTF-8',
     client: 'tw-ob',
-    tl: 'nl',
+    tl: lang || 'nl',
     q: text,
   });
   const response = await fetch(`${TTS_ENDPOINT}?${params.toString()}`, {
@@ -119,7 +119,7 @@ function playAudioUrl(url, session) {
   });
 }
 
-async function speakText(rawText) {
+async function speakText(rawText, lang) {
   stopActiveSession();
   const chunks = splitIntoChunks(rawText);
   if (chunks.length === 0) {
@@ -132,7 +132,7 @@ async function speakText(rawText) {
   try {
     for (const chunk of chunks) {
       if (session.stopped) break;
-      const url = await fetchChunkAudio(chunk);
+      const url = await fetchChunkAudio(chunk, lang);
       if (session.stopped) {
         URL.revokeObjectURL(url);
         break;
@@ -157,9 +157,9 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     return undefined;
   }
 
-  if (message.type !== 'OFFSCREEN_SPEAK_DUTCH') return undefined;
+  if (message.type !== 'OFFSCREEN_SPEAK') return undefined;
 
-  speakText(message.text)
+  speakText(message.text, message.lang)
     .then(() => sendResponse({ ok: true }))
     .catch((error) => {
       sendResponse({

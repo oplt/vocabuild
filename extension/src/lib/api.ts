@@ -48,8 +48,8 @@ function isMeaning(value: unknown): value is Meaning {
 function isExample(value: unknown): value is Example {
   return (
     isRecord(value) &&
-    typeof value.dutch === 'string' &&
-    value.dutch.trim().length > 0 &&
+    typeof value.sentence === 'string' &&
+    value.sentence.trim().length > 0 &&
     typeof value.translation === 'string' &&
     value.translation.trim().length > 0
   );

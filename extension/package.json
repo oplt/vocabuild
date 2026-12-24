@@ -2,7 +2,7 @@
   "name": "vocabuild-extension",
   "private": true,
   "version": "1.0.0",
-  "description": "Dutch vocabulary helper — select a word to see its meaning and five fresh, context-matched example sentences.",
+  "description": "Multilingual vocabulary helper — select a word to see its meaning and five fresh, context-matched example sentences.",
   "type": "module",
   "scripts": {
     "dev": "vite",

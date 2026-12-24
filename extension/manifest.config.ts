@@ -2,11 +2,11 @@ import { defineManifest } from '@crxjs/vite-plugin';
 
 export default defineManifest({
   manifest_version: 3,
-  name: 'Vocabuild — Dutch Word Tutor',
+  name: 'Vocabuild — Word Tutor',
   short_name: 'Vocabuild',
   version: '1.0.0',
   description:
-    'Select any Dutch word to see its meaning and five fresh, context-matched example sentences with translations.',
+    'Select any word to see its meaning and five fresh, context-matched example sentences with translations.',
   minimum_chrome_version: '116',
   icons: {
     16: 'icons/icon16.png',
