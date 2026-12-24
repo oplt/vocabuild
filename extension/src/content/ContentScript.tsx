@@ -295,6 +295,17 @@ let activeCard: ActiveCard | null = null;
 let activeHistory: ActiveHistoryDrawer | null = null;
 let lastShownAt = 0;
 let listenersBound = false;
+let lookupEnabled = true;
+let enabledSettingsReady: Promise<void> | null = null;
+
+function ensureEnabledState(): Promise<void> {
+  if (!enabledSettingsReady) {
+    enabledSettingsReady = loadSettings().then((settings) => {
+      lookupEnabled = settings.enabled;
+    });
+  }
+  return enabledSettingsReady;
+}
 
 const HOST_STYLE = [
   'all: initial',
@@ -467,11 +478,17 @@ function isEventInsideOverlay(event: Event): boolean {
 }
 
 export function lookupSelection(): void {
+  if (!lookupEnabled) return;
   const info = captureSelection();
   const selection = window.getSelection();
   if (!info || !selection || selection.rangeCount === 0) return;
   // A live Range clone lets the card follow the word on scroll and resize.
-  showCard(info, selection.getRangeAt(0).cloneRange());
+  const range = selection.getRangeAt(0).cloneRange();
+
+  void ensureEnabledState().then(() => {
+    if (!lookupEnabled) return;
+    showCard(info, range);
+  });
 }
 
 function handlePointerDown(event: PointerEvent): void {
@@ -511,6 +528,16 @@ function bindPageListeners(): void {
   document.addEventListener('keydown', handleKeyDown, true);
 
   window.addEventListener('pagehide', closeAllOverlays);
+
+  chrome.storage.onChanged.addListener((changes, areaName) => {
+    if (areaName !== 'sync' || !changes.enabled) return;
+    const nextEnabled =
+      typeof changes.enabled.newValue === 'boolean' ? changes.enabled.newValue : true;
+    lookupEnabled = nextEnabled;
+    if (!nextEnabled) {
+      closeActiveCard();
+    }
+  });
 }
 
 /** Entry point called once by the content-script bundle. */
@@ -522,5 +549,6 @@ export function mountContentScript(): void {
   // Remove stale hosts left behind by an earlier hot reload/injection.
   document.querySelectorAll(`${HOST_TAG}, ${HISTORY_HOST_TAG}`).forEach((node) => node.remove());
 
+  void ensureEnabledState();
   bindPageListeners();
 }

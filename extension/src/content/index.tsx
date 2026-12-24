@@ -1,3 +1,4 @@
+import { loadSettings } from '../lib/settings';
 import type { OpenHistoryDrawerResponse } from '../lib/types';
 import { isEditableTarget } from './selection';
 
@@ -8,19 +9,23 @@ function onMouseUp(event: MouseEvent): void {
   if (event.button !== 0 || isEditableTarget(event)) return;
   window.setTimeout(() => {
     if (!window.getSelection()?.toString().trim()) return;
-    document.removeEventListener('mouseup', onMouseUp, true);
-    import('./ContentScript')
-      .then((module) => {
-        contentLoaded = true;
-        module.mountContentScript();
-        module.lookupSelection();
-      })
-      .catch((error: unknown) => {
-        console.warn('[Vocabuild] Could not load the word card.', error);
-        if (!contentLoaded) {
-          document.addEventListener('mouseup', onMouseUp, true);
-        }
-      });
+    void loadSettings().then((settings) => {
+      if (!settings.enabled || contentLoaded) return;
+      if (!window.getSelection()?.toString().trim()) return;
+      document.removeEventListener('mouseup', onMouseUp, true);
+      import('./ContentScript')
+        .then((module) => {
+          contentLoaded = true;
+          module.mountContentScript();
+          module.lookupSelection();
+        })
+        .catch((error: unknown) => {
+          console.warn('[Vocabuild] Could not load the word card.', error);
+          if (!contentLoaded) {
+            document.addEventListener('mouseup', onMouseUp, true);
+          }
+        });
+    });
   }, 0);
 }
 

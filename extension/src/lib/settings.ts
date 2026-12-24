@@ -4,6 +4,7 @@ import { TARGET_LANGS, type Settings, type TargetLang } from './types';
 export const DEFAULT_SETTINGS: Settings = {
   targetLang: 'en',
   apiBaseUrl: DEFAULT_BASE_URL,
+  enabled: true,
 };
 
 const langDisplay = new Intl.DisplayNames(['en'], { type: 'language' });
@@ -44,6 +45,7 @@ export async function loadSettings(): Promise<Settings> {
     const stored = await chrome.storage.sync.get({
       targetLang: DEFAULT_SETTINGS.targetLang,
       apiBaseUrl: DEFAULT_SETTINGS.apiBaseUrl,
+      enabled: DEFAULT_SETTINGS.enabled,
     });
     const targetLang = isTargetLang(stored.targetLang)
       ? stored.targetLang
@@ -53,7 +55,9 @@ export async function loadSettings(): Promise<Settings> {
     const apiBaseUrl = isValidBackendUrl(rawBaseUrl)
       ? normalizeBaseUrl(rawBaseUrl)
       : DEFAULT_SETTINGS.apiBaseUrl;
-    return { targetLang, apiBaseUrl };
+    const enabled =
+      typeof stored.enabled === 'boolean' ? stored.enabled : DEFAULT_SETTINGS.enabled;
+    return { targetLang, apiBaseUrl, enabled };
   } catch (error) {
     console.warn('[Vocabuild] Could not read settings; using defaults.', error);
     return { ...DEFAULT_SETTINGS };
@@ -66,6 +70,8 @@ export async function saveSettings(settings: Settings): Promise<void> {
       ? settings.targetLang
       : DEFAULT_SETTINGS.targetLang,
     apiBaseUrl: normalizeBaseUrl(settings.apiBaseUrl) || DEFAULT_SETTINGS.apiBaseUrl,
+    enabled:
+      typeof settings.enabled === 'boolean' ? settings.enabled : DEFAULT_SETTINGS.enabled,
   };
   await chrome.storage.sync.set(normalized);
 }

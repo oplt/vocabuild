@@ -104,6 +104,7 @@ export type TestConnectionResponse =
 export interface Settings {
   targetLang: TargetLang;
   apiBaseUrl: string;
+  enabled: boolean;
 }
 
 /** A plain, serialisable rectangle captured from the selection Range. */

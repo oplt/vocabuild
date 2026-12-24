@@ -1,5 +1,14 @@
 import { useEffect, useState } from 'react';
-import { Alert, Box, Button, MenuItem, TextField, Typography } from '@mui/material';
+import {
+  Alert,
+  Box,
+  Button,
+  FormControlLabel,
+  MenuItem,
+  Switch,
+  TextField,
+  Typography,
+} from '@mui/material';
 
 import { getKeys } from '../lib/direct';
 import { TARGET_LANG_OPTIONS, isTargetLang, loadSettings, saveSettings } from '../lib/settings';
@@ -7,6 +16,7 @@ import type { OpenHistoryDrawerResponse, TargetLang, TestConnectionResponse } fr
 
 export function Popup() {
   const [lang, setLang] = useState<TargetLang>('en');
+  const [enabled, setEnabled] = useState(true);
   const [groq, setGroq] = useState('');
   const [google, setGoogle] = useState('');
   const [busy, setBusy] = useState(true);
@@ -15,17 +25,32 @@ export function Popup() {
   useEffect(() => {
     void Promise.all([loadSettings(), getKeys()]).then(([settings, keys]) => {
       setLang(settings.targetLang);
+      setEnabled(settings.enabled);
       setGroq(keys.groq);
       setGoogle(keys.google);
       setBusy(false);
     });
   }, []);
 
+  const toggleEnabled = async (nextEnabled: boolean) => {
+    const previous = enabled;
+    setEnabled(nextEnabled);
+    try {
+      await saveSettings({ ...(await loadSettings()), enabled: nextEnabled });
+    } catch {
+      setEnabled(previous);
+      setResult({
+        ok: false,
+        error: { code: 'unknown', message: 'Could not update extension state. Try again.' },
+      });
+    }
+  };
+
   const save = async () => {
     setBusy(true);
     setResult(null);
     try {
-      await saveSettings({ ...(await loadSettings()), targetLang: lang });
+      await saveSettings({ ...(await loadSettings()), targetLang: lang, enabled });
       // Keys stay on this computer (local, not sync).
       await chrome.storage.local.set({ groqApiKey: groq.trim(), googleApiKey: google.trim() });
       setResult(await chrome.runtime.sendMessage({ type: 'TEST_CONNECTION' }));
@@ -67,7 +92,22 @@ export function Popup() {
 
   return (
     <Box sx={{ width: 360, p: 2, display: 'grid', gap: 1.75 }}>
-      <Typography variant="h6" component="h1">Vocabuild</Typography>
+      <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+        <Typography variant="h6" component="h1">Vocabuild</Typography>
+        <FormControlLabel
+          control={
+            <Switch
+              checked={enabled}
+              disabled={busy}
+              onChange={(_, checked) => void toggleEnabled(checked)}
+              inputProps={{ 'aria-label': 'Enable word lookup popup' }}
+            />
+          }
+          label={enabled ? 'On' : 'Off'}
+          labelPlacement="start"
+          sx={{ m: 0, gap: 0.5 }}
+        />
+      </Box>
       <TextField select size="small" label="Translation language" value={lang}
         onChange={(e) => isTargetLang(e.target.value) && setLang(e.target.value)}>
         {TARGET_LANG_OPTIONS.map((o) => (
