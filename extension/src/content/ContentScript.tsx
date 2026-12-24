@@ -1,0 +1,526 @@
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import createCache from '@emotion/cache';
+import { CacheProvider } from '@emotion/react';
+import { Box, ThemeProvider } from '@mui/material';
+import { createRoot, type Root } from 'react-dom/client';
+
+import { ErrorState } from '../components/ErrorState';
+import { LoadingState } from '../components/LoadingState';
+import { WordCard, WordCardFrame } from '../components/WordCard';
+import { loadSettings } from '../lib/settings';
+import type {
+  AnchorRect,
+  LookupErrorPayload,
+  LookupMessage,
+  LookupResponse,
+  LookupResult,
+  SelectionInfo,
+  TargetLang,
+} from '../lib/types';
+import { theme } from '../theme';
+import { HistoryOverlay } from './HistoryOverlay';
+import {
+  computeCardLayout,
+  sameAnchor,
+  sameLayout,
+  type CardLayout,
+} from './layout';
+import { captureSelection, getAnchorFromRange, isEditableTarget } from './selection';
+
+type LookupStatus =
+  | { phase: 'loading' }
+  | { phase: 'success'; data: LookupResult; cached: boolean; targetLang: TargetLang }
+  | { phase: 'error'; error: LookupErrorPayload; targetLang: TargetLang };
+
+interface ContentScriptProps {
+  word: string;
+  sentence: string;
+  context: string;
+  initialAnchor: AnchorRect;
+  sourceRange: Range;
+  onClose: () => void;
+}
+
+/**
+ * The in-page React tree. It runs inside the card's Shadow DOM and owns the
+ * loading → success/error state machine, viewport placement and retry flow.
+ */
+export function ContentScript({
+  word,
+  sentence,
+  context,
+  initialAnchor,
+  sourceRange,
+  onClose,
+}: ContentScriptProps) {
+  const [status, setStatus] = useState<LookupStatus>({ phase: 'loading' });
+  const [retrying, setRetrying] = useState(false);
+  const [layout, setLayout] = useState<CardLayout>(() =>
+    computeCardLayout(initialAnchor, 0, window.innerWidth, window.innerHeight),
+  );
+
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  const anchorRef = useRef<AnchorRect>(initialAnchor);
+  const mountedRef = useRef(true);
+  const requestSeq = useRef(0);
+  const targetLangRef = useRef<TargetLang>('en');
+
+  const measure = useCallback(() => {
+    const card = cardRef.current;
+    if (!card) return;
+    // Use the unclipped height, so a card that grows can still flip above.
+    const body = card.querySelector('[data-scroll]');
+    const hiddenHeight = body ? body.scrollHeight - body.clientHeight : 0;
+    const next = computeCardLayout(
+      anchorRef.current,
+      card.offsetHeight + hiddenHeight,
+      window.innerWidth,
+      window.innerHeight,
+    );
+    setLayout((previous) => (sameLayout(previous, next) ? previous : next));
+  }, []);
+
+  // Keep the card glued to the selected word while the page scrolls/resizes.
+  // If the anchor leaves the viewport, computeCardLayout hides the card.
+  useEffect(() => {
+    let frame = 0;
+
+    const updateAnchor = () => {
+      frame = 0;
+      const next = getAnchorFromRange(sourceRange);
+      if (!next || sameAnchor(anchorRef.current, next)) return;
+      anchorRef.current = next;
+      measure();
+    };
+
+    const handleViewportChange = () => {
+      if (frame !== 0) return;
+      frame = window.requestAnimationFrame(updateAnchor);
+    };
+
+    window.addEventListener('scroll', handleViewportChange, { capture: true, passive: true });
+    window.addEventListener('resize', handleViewportChange, { passive: true });
+
+    return () => {
+      if (frame !== 0) window.cancelAnimationFrame(frame);
+      window.removeEventListener('scroll', handleViewportChange, true);
+      window.removeEventListener('resize', handleViewportChange);
+    };
+  }, [sourceRange, measure]);
+
+  // Re-measure after every render and whenever the card changes size.
+  useLayoutEffect(() => {
+    measure();
+    const card = cardRef.current;
+    if (!card) return undefined;
+    const observer = new ResizeObserver(measure);
+    observer.observe(card);
+    return () => observer.disconnect();
+  }, [measure, status.phase]);
+
+  const performLookup = useCallback(
+    async (targetLang: TargetLang): Promise<void> => {
+      const requestId = ++requestSeq.current;
+      const message: LookupMessage = {
+        type: 'LOOKUP',
+        word,
+        sentence,
+        context,
+        targetLang,
+      };
+
+      let response: LookupResponse | undefined;
+      try {
+        response = (await chrome.runtime.sendMessage(message)) as
+          | LookupResponse
+          | undefined;
+      } catch (error) {
+        if (!mountedRef.current || requestId !== requestSeq.current) return;
+        const detail = error instanceof Error ? error.message : String(error);
+        const messageText = /Extension context invalidated/i.test(detail)
+          ? 'The extension was reloaded. Refresh this page and try again.'
+          : 'Could not reach the extension background worker. Try reloading the page.';
+        setStatus({
+          phase: 'error',
+          targetLang,
+          error: { code: 'unknown', message: messageText },
+        });
+        setRetrying(false);
+        return;
+      }
+
+      if (!mountedRef.current || requestId !== requestSeq.current) return;
+
+      if (!response) {
+        setStatus({
+          phase: 'error',
+          targetLang,
+          error: {
+            code: 'unknown',
+            message: 'The extension background worker returned no response.',
+          },
+        });
+        setRetrying(false);
+        return;
+      }
+
+      if (response.ok) {
+        setStatus({
+          phase: 'success',
+          targetLang,
+          cached: response.cached,
+          data: {
+            word: response.word,
+            language: response.language,
+            meanings: response.meanings,
+            examples: response.examples,
+            sense_summary: response.sense_summary,
+          },
+        });
+      } else {
+        setStatus({
+          phase: 'error',
+          targetLang,
+          error: response.error ?? {
+            code: 'unknown',
+            message: 'The lookup failed without an error message.',
+          },
+        });
+      }
+      setRetrying(false);
+    },
+    [word, sentence, context],
+  );
+
+  useEffect(() => {
+    mountedRef.current = true;
+    let cancelled = false;
+
+    void (async () => {
+      const settings = await loadSettings();
+      if (cancelled) return;
+      targetLangRef.current = settings.targetLang;
+      await performLookup(settings.targetLang);
+    })();
+
+    return () => {
+      cancelled = true;
+      mountedRef.current = false;
+      requestSeq.current += 1;
+    };
+  }, [performLookup]);
+
+  const handleRetry = () => {
+    if (retrying) return;
+    setRetrying(true);
+    void performLookup(targetLangRef.current);
+  };
+
+  let card: JSX.Element;
+  if (status.phase === 'success') {
+    card = (
+      <WordCard
+        data={status.data}
+        targetLang={status.targetLang}
+        cached={status.cached}
+        onClose={onClose}
+        cardRef={cardRef}
+        maxHeight={layout.maxHeight}
+      />
+    );
+  } else {
+    card = (
+      <WordCardFrame
+        word={word}
+        onClose={onClose}
+        cardRef={cardRef}
+        maxHeight={layout.maxHeight}
+      >
+        {status.phase === 'loading' ? (
+          <LoadingState word={word} />
+        ) : (
+          <ErrorState error={status.error} onRetry={handleRetry} retrying={retrying} />
+        )}
+      </WordCardFrame>
+    );
+  }
+
+  return (
+    <Box
+      sx={{
+        position: 'fixed',
+        inset: 0,
+        pointerEvents: 'none',
+        visibility: layout.hidden ? 'hidden' : 'visible',
+      }}
+    >
+      <Box
+        sx={{
+          position: 'fixed',
+          left: `${layout.left}px`,
+          top: `${layout.top}px`,
+          width: `${layout.width}px`,
+          pointerEvents: 'none',
+        }}
+      >
+        {card}
+      </Box>
+    </Box>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/*                        Shadow DOM mount + page events                       */
+/* -------------------------------------------------------------------------- */
+
+const HOST_TAG = 'vocabuild-root';
+const HISTORY_HOST_TAG = 'vocabuild-history-root';
+const MOUNTED_FLAG = '__vocabuildContentScriptMounted__';
+const DEDUPE_WINDOW_MS = 900;
+
+interface ShadowMount {
+  host: HTMLElement;
+  root: Root;
+}
+
+interface ActiveCard extends ShadowMount {
+  signature: string;
+}
+
+interface ActiveHistoryDrawer extends ShadowMount {
+  handleEscape: (() => boolean) | null;
+}
+
+let activeCard: ActiveCard | null = null;
+let activeHistory: ActiveHistoryDrawer | null = null;
+let lastShownAt = 0;
+let listenersBound = false;
+
+const HOST_STYLE = [
+  'all: initial',
+  'position: fixed !important',
+  'inset: 0 !important',
+  'display: block !important',
+  'width: 100vw !important',
+  'height: 100vh !important',
+  'z-index: 2147483647 !important',
+  'pointer-events: none !important',
+  'overflow: hidden !important',
+  'visibility: visible !important',
+  'opacity: 1 !important',
+].join('; ');
+
+const SHADOW_BASE_CSS = `
+  #vocabuild-mount,
+  #vocabuild-mount * {
+    box-sizing: border-box;
+  }
+  #vocabuild-mount {
+    font-family: "Inter", "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont,
+      "Helvetica Neue", Arial, "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+    animation: vb-in 0.18s cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+  @keyframes vb-in { from { opacity: 0; translate: 0 6px; } }
+  @media (prefers-reduced-motion: reduce) { #vocabuild-mount { animation: none; } }
+`;
+
+function createShadowMount(
+  hostTag: string,
+  attribute: string,
+  emotionKey: string,
+): { host: HTMLElement; root: Root; emotionCache: ReturnType<typeof createCache> } {
+  const host = document.createElement(hostTag);
+  host.setAttribute(attribute, 'true');
+  host.style.cssText = HOST_STYLE;
+
+  const shadowRoot = host.attachShadow({ mode: 'open' });
+
+  const baseStyle = document.createElement('style');
+  baseStyle.textContent = SHADOW_BASE_CSS;
+  shadowRoot.appendChild(baseStyle);
+
+  const mountNode = document.createElement('div');
+  mountNode.id = 'vocabuild-mount';
+  mountNode.style.cssText =
+    'position: fixed; inset: 0; pointer-events: none; overflow: visible;';
+  shadowRoot.appendChild(mountNode);
+
+  // Point Emotion at the shadow root so MUI styles never leak into the host
+  // page (and the host page's CSS never reaches the UI).
+  const emotionCache = createCache({
+    key: emotionKey,
+    container: shadowRoot,
+    prepend: true,
+  });
+
+  const root = createRoot(mountNode);
+  (document.body ?? document.documentElement).appendChild(host);
+
+  return { host, root, emotionCache };
+}
+
+function unmountShadowMount(mount: ShadowMount | null): void {
+  if (!mount) return;
+  try {
+    mount.root.unmount();
+  } catch (error) {
+    console.warn('[Vocabuild] Could not unmount overlay cleanly.', error);
+  }
+  mount.host.remove();
+}
+
+function closeActiveCard(): void {
+  const card = activeCard;
+  if (!card) return;
+  activeCard = null;
+  unmountShadowMount(card);
+}
+
+function closeHistoryDrawer(): void {
+  const drawer = activeHistory;
+  if (!drawer) return;
+  activeHistory = null;
+  unmountShadowMount(drawer);
+}
+
+function closeAllOverlays(): void {
+  closeActiveCard();
+  closeHistoryDrawer();
+}
+
+export function openHistoryDrawer(): void {
+  closeActiveCard();
+  if (activeHistory) return;
+
+  const { host, root, emotionCache } = createShadowMount(
+    HISTORY_HOST_TAG,
+    'data-vocabuild-history-root',
+    'vocabuild-history',
+  );
+
+  const drawerState: ActiveHistoryDrawer = { host, root, handleEscape: null };
+  activeHistory = drawerState;
+
+  root.render(
+    <CacheProvider value={emotionCache}>
+      <ThemeProvider theme={theme}>
+        <HistoryOverlay
+          onClose={closeHistoryDrawer}
+          registerEscapeHandler={(handler) => {
+            drawerState.handleEscape = handler;
+          }}
+        />
+      </ThemeProvider>
+    </CacheProvider>,
+  );
+}
+
+function showCard(info: SelectionInfo, range: Range): void {
+  const signature = `${info.word}\u0000${info.sentence}`;
+  const now = Date.now();
+
+  // A double-click fires mouseup and then dblclick for the same selection.
+  // Keep the first card instead of tearing it down and remounting it.
+  if (
+    activeCard &&
+    activeCard.signature === signature &&
+    now - lastShownAt < DEDUPE_WINDOW_MS
+  ) {
+    return;
+  }
+
+  closeHistoryDrawer();
+  closeActiveCard();
+
+  const { host, root, emotionCache } = createShadowMount(
+    HOST_TAG,
+    'data-vocabuild-root',
+    'vocabuild',
+  );
+
+  activeCard = { host, root, signature };
+  lastShownAt = now;
+
+  root.render(
+    <CacheProvider value={emotionCache}>
+      <ThemeProvider theme={theme}>
+        <ContentScript
+          word={info.word}
+          sentence={info.sentence}
+          context={info.context}
+          initialAnchor={info.anchor}
+          sourceRange={range}
+          onClose={closeActiveCard}
+        />
+      </ThemeProvider>
+    </CacheProvider>,
+  );
+}
+
+function isEventInsideOverlay(event: Event): boolean {
+  const path = event.composedPath();
+  if (activeCard && path.includes(activeCard.host)) return true;
+  if (activeHistory && path.includes(activeHistory.host)) return true;
+  return false;
+}
+
+export function lookupSelection(): void {
+  const info = captureSelection();
+  const selection = window.getSelection();
+  if (!info || !selection || selection.rangeCount === 0) return;
+  // A live Range clone lets the card follow the word on scroll and resize.
+  showCard(info, selection.getRangeAt(0).cloneRange());
+}
+
+function handlePointerDown(event: PointerEvent): void {
+  const path = event.composedPath();
+  if (activeCard && !path.includes(activeCard.host)) {
+    closeActiveCard();
+  }
+  if (activeHistory && !path.includes(activeHistory.host)) {
+    closeHistoryDrawer();
+  }
+}
+
+function handleMouseUp(event: MouseEvent): void {
+  if (event.button !== 0 || isEventInsideOverlay(event) || isEditableTarget(event)) return;
+  // Wait a tick: a click on selected text collapses it only after mouseup.
+  window.setTimeout(lookupSelection, 0);
+}
+
+function handleKeyDown(event: KeyboardEvent): void {
+  if (event.key !== 'Escape') return;
+  if (activeCard) {
+    closeActiveCard();
+  }
+  if (activeHistory) {
+    if (!activeHistory.handleEscape?.()) {
+      closeHistoryDrawer();
+    }
+  }
+}
+
+function bindPageListeners(): void {
+  if (listenersBound) return;
+  listenersBound = true;
+
+  document.addEventListener('pointerdown', handlePointerDown, true);
+  document.addEventListener('mouseup', handleMouseUp, true);
+  document.addEventListener('keydown', handleKeyDown, true);
+
+  window.addEventListener('pagehide', closeAllOverlays);
+}
+
+/** Entry point called once by the content-script bundle. */
+export function mountContentScript(): void {
+  const globalWindow = window as unknown as Record<string, unknown>;
+  if (globalWindow[MOUNTED_FLAG]) return;
+  globalWindow[MOUNTED_FLAG] = true;
+
+  // Remove stale hosts left behind by an earlier hot reload/injection.
+  document.querySelectorAll(`${HOST_TAG}, ${HISTORY_HOST_TAG}`).forEach((node) => node.remove());
+
+  bindPageListeners();
+}

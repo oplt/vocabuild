@@ -1,0 +1,280 @@
+import type {
+  BackendErrorCode,
+  Example,
+  LookupErrorPayload,
+  LookupRequestPayload,
+  LookupResult,
+  Meaning,
+  TestConnectionResponse,
+} from './types';
+
+export const REQUEST_TIMEOUT_MS = 20_000;
+export const DEFAULT_BASE_URL = 'http://localhost:8000';
+
+export type ApiResult<T> =
+  | { ok: true; data: T }
+  | { ok: false; error: LookupErrorPayload };
+
+const KNOWN_ERROR_CODES: ReadonlySet<string> = new Set<BackendErrorCode>([
+  'backend_offline',
+  'timeout',
+  'rate_limited',
+  'groq_not_configured',
+  'groq_auth_failed',
+  'groq_unreachable',
+  'generation_failed',
+  'invalid_request',
+  'bad_response',
+  'not_found',
+  'unknown',
+]);
+
+const OFFLINE_MESSAGE = 'Backend offline — is FastAPI running on :8000?';
+const TIMEOUT_MESSAGE = 'Backend timed out — is FastAPI running on :8000?';
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isMeaning(value: unknown): value is Meaning {
+  return (
+    isRecord(value) &&
+    typeof value.part_of_speech === 'string' &&
+    typeof value.definition === 'string' &&
+    typeof value.source === 'string'
+  );
+}
+
+function isExample(value: unknown): value is Example {
+  return (
+    isRecord(value) &&
+    typeof value.dutch === 'string' &&
+    value.dutch.trim().length > 0 &&
+    typeof value.translation === 'string' &&
+    value.translation.trim().length > 0
+  );
+}
+
+/** Runtime guard used both for backend responses and cached values. */
+export function isLookupResult(value: unknown): value is LookupResult {
+  if (!isRecord(value)) return false;
+  if (typeof value.word !== 'string' || value.word.length === 0) return false;
+  if (typeof value.language !== 'string') return false;
+  if (!Array.isArray(value.meanings) || !value.meanings.every(isMeaning)) return false;
+  if (!Array.isArray(value.examples) || value.examples.length === 0) return false;
+  if (!value.examples.every(isExample)) return false;
+  if (
+    value.sense_summary !== undefined &&
+    value.sense_summary !== null &&
+    typeof value.sense_summary !== 'string'
+  ) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Turns a user-entered base URL into a clean origin/path without a trailing
+ * slash. Missing schemes default to http:// (handy for "localhost:8000").
+ */
+export function normalizeBaseUrl(raw: string): string {
+  let value = raw.trim();
+  if (!value) return '';
+  if (!/^https?:\/\//i.test(value)) {
+    value = `http://${value}`;
+  }
+  try {
+    const url = new URL(value);
+    url.hash = '';
+    url.search = '';
+    return url.toString().replace(/\/+$/, '');
+  } catch {
+    return value.replace(/\/+$/, '');
+  }
+}
+
+export function isValidBackendUrl(raw: string): boolean {
+  if (!raw.trim()) return false;
+  try {
+    const normalized = normalizeBaseUrl(raw);
+    const url = new URL(normalized);
+    return (url.protocol === 'http:' || url.protocol === 'https:') && Boolean(url.hostname);
+  } catch {
+    return false;
+  }
+}
+
+function toErrorCode(value: unknown): BackendErrorCode | null {
+  return typeof value === 'string' && KNOWN_ERROR_CODES.has(value)
+    ? (value as BackendErrorCode)
+    : null;
+}
+
+function readDetail(payload: unknown): Record<string, unknown> | null {
+  if (!isRecord(payload)) return null;
+  const detail = payload.detail;
+  if (isRecord(detail)) return detail;
+  if (typeof detail === 'string') return { message: detail };
+  if (Array.isArray(detail)) {
+    const first = detail[0];
+    if (isRecord(first) && typeof first.msg === 'string') {
+      return { code: 'invalid_request', message: first.msg };
+    }
+  }
+  if (typeof payload.message === 'string') return { message: payload.message };
+  return null;
+}
+
+function parseRetryAfter(response: Response): number | undefined {
+  const header = response.headers.get('Retry-After');
+  if (!header) return undefined;
+  const seconds = Number(header);
+  return Number.isFinite(seconds) && seconds >= 0 ? seconds : undefined;
+}
+
+function mapHttpError(response: Response, payload: unknown): LookupErrorPayload {
+  const status = response.status;
+  const detail = readDetail(payload);
+  const detailCode = toErrorCode(detail?.code);
+  const detailMessage =
+    typeof detail?.message === 'string' && detail.message.trim().length > 0
+      ? detail.message.trim()
+      : undefined;
+
+  let code: BackendErrorCode;
+  let fallbackMessage: string;
+
+  if (status === 429) {
+    code = 'rate_limited';
+    fallbackMessage = 'Groq rate limit reached. Wait a moment and try again.';
+  } else if (status === 422) {
+    code = 'invalid_request';
+    fallbackMessage = 'The lookup request was not valid.';
+  } else if (status === 404) {
+    code = 'not_found';
+    fallbackMessage = 'Backend endpoint not found — check the API base URL in settings.';
+  } else if (detailCode) {
+    code = detailCode;
+    fallbackMessage = 'The lookup could not be completed. Please try again.';
+  } else {
+    code = 'unknown';
+    fallbackMessage = `Backend error (${status}). Please try again.`;
+  }
+
+  // A specific backend code is more useful than the HTTP-status default.
+  if (detailCode && !['rate_limited', 'invalid_request', 'not_found'].includes(detailCode)) {
+    code = detailCode;
+  }
+
+  return {
+    code,
+    message: detailMessage ?? fallbackMessage,
+    status,
+    retryAfterSeconds: parseRetryAfter(response),
+  };
+}
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+): Promise<ApiResult<Response>> {
+  try {
+    // The signal also covers reading the body, not only the headers.
+    const signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+    const response = await fetch(url, { ...init, signal, cache: 'no-store' });
+    return { ok: true, data: response };
+  } catch (error) {
+    const timedOut = error instanceof DOMException && error.name === 'TimeoutError';
+    return {
+      ok: false,
+      error: timedOut
+        ? { code: 'timeout', message: TIMEOUT_MESSAGE }
+        : { code: 'backend_offline', message: OFFLINE_MESSAGE },
+    };
+  }
+}
+
+async function readJson(response: Response): Promise<unknown> {
+  try {
+    return (await response.json()) as unknown;
+  } catch {
+    return null;
+  }
+}
+
+/** POST /lookup — the only network call made by the background worker. */
+export async function lookupWord(
+  apiBaseUrl: string,
+  payload: LookupRequestPayload,
+): Promise<ApiResult<LookupResult>> {
+  const baseUrl = normalizeBaseUrl(apiBaseUrl) || DEFAULT_BASE_URL;
+  const responseResult = await fetchWithTimeout(`${baseUrl}/lookup`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify(payload),
+  });
+
+  if (!responseResult.ok) return responseResult;
+
+  const response = responseResult.data;
+  const payloadJson = await readJson(response);
+
+  if (!response.ok) {
+    return { ok: false, error: mapHttpError(response, payloadJson) };
+  }
+
+  if (!isLookupResult(payloadJson)) {
+    return {
+      ok: false,
+      error: {
+        code: 'bad_response',
+        message: 'The backend returned an unexpected response.',
+        status: response.status,
+      },
+    };
+  }
+
+  return { ok: true, data: payloadJson };
+}
+
+/** GET /health — used by the popup's "Test connection" button. */
+export async function checkHealth(apiBaseUrl: string): Promise<TestConnectionResponse> {
+  const baseUrl = normalizeBaseUrl(apiBaseUrl) || DEFAULT_BASE_URL;
+  const responseResult = await fetchWithTimeout(`${baseUrl}/health`, {
+    method: 'GET',
+    headers: { Accept: 'application/json' },
+  });
+
+  if (!responseResult.ok) return responseResult;
+
+  const response = responseResult.data;
+  const payloadJson = await readJson(response);
+
+  if (!response.ok) {
+    return { ok: false, error: mapHttpError(response, payloadJson) };
+  }
+
+  if (!isRecord(payloadJson) || typeof payloadJson.status !== 'string') {
+    return {
+      ok: false,
+      error: {
+        code: 'bad_response',
+        message: 'The backend returned an unexpected health response.',
+        status: response.status,
+      },
+    };
+  }
+
+  return {
+    ok: true,
+    status: payloadJson.status,
+    groq_configured:
+      typeof payloadJson.groq_configured === 'boolean'
+        ? payloadJson.groq_configured
+        : undefined,
+    model: typeof payloadJson.model === 'string' ? payloadJson.model : undefined,
+  };
+}

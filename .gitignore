@@ -1,0 +1,41 @@
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+coverage.xml
+.env
+.env.*
+!.env.example
+backend/.env
+backend/.env.*
+!backend/.env.example
+
+# Node / extension build
+node_modules/
+extension/node_modules/
+dist/
+extension/dist/
+.vite/
+extension/.vite/
+*.tsbuildinfo
+*.crx
+*.pem
+*.zip
+
+# Logs / editor / OS
+*.log
+*.log.*
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo
+*~

@@ -1,0 +1,1 @@
+"""Vocabuild FastAPI backend package."""
