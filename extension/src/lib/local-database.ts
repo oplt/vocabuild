@@ -1,4 +1,5 @@
 import Dexie, { type Table } from 'dexie';
+import { buildWordIdentityKey } from './word-identity';
 
 import type { FSRSReviewLogEntry, ReviewGrade } from './fsrs';
 import { getLocalDateKey } from './story-generator';
@@ -72,6 +73,37 @@ class LocalDatabase extends Dexie {
       reviews: 'id, reviewedAtMs, day, wordId',
       daily: 'day',
     });
+    this.version(4)
+      .stores({
+        words: 'id, identityKey, createdAt, updatedAt, status, [createdAt+id]',
+        meta: 'key',
+        reviews: 'id, reviewedAtMs, day, wordId',
+        daily: 'day',
+      })
+      .upgrade(async (tx) => {
+        const wordsTable = tx.table<WordRow, string>('words');
+        const rows = await wordsTable.toArray();
+        // Sort so the primary record (more reps, or earlier createdAt) claims the canonical key first.
+        rows.sort((a, b) => {
+          const repsDiff = (b.fsrs?.reps ?? 0) - (a.fsrs?.reps ?? 0);
+          if (repsDiff !== 0) return repsDiff;
+          return (a.createdAt ?? 0) - (b.createdAt ?? 0);
+        });
+        const seenKeys = new Set<string>();
+        for (const row of rows) {
+          const baseKey = buildWordIdentityKey({
+            sourceLanguage: row.language,
+            targetLanguage: row.targetLanguage,
+            lemma: row.lemma?.trim() || row.term,
+            sense: row.sense ?? row.definition ?? row.translation,
+          });
+          const nextKey = seenKeys.has(baseKey) ? `${baseKey}#${row.id}` : baseKey;
+          seenKeys.add(nextKey);
+          if (row.identityKey !== nextKey) {
+            await wordsTable.put({ ...row, identityKey: nextKey });
+          }
+        }
+      });
   }
 }
 

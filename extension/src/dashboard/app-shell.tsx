@@ -19,11 +19,6 @@ import {
   type ExerciseAttemptEntry,
   type FSRSReviewLogEntry,
 } from '@/lib/fsrs'
-import {
-  backfillReviewHistoryFromStorage,
-  getDailyReviewStats,
-  type DailyReviewStats,
-} from '@/lib/review-history'
 import { cn } from '@/lib/utils'
 import { isRtlLanguage } from '@/theme'
 import { OverviewPage } from './pages/overview'
@@ -78,9 +73,8 @@ import {
   type UnifiedSettings,
 } from '@/lib/settings-repository'
 import { useExtensionStorage } from '@/hooks/use-extension-storage'
+import { useDashboardAggregate } from '@/hooks/use-dashboard-aggregate'
 import { useVocabulary } from '@/hooks/use-vocabulary'
-import { extensionStorage } from '@/lib/extension-storage'
-import { VOCAB_REVISION_KEY } from '@/lib/revision'
 
 export type PageId =
   | 'overview'
@@ -140,7 +134,7 @@ export function AppShell() {
       window.removeEventListener('popstate', handlePopState)
     }
   }, [])
-  const shouldLoadVocabulary = page !== 'vocabulary' && page !== 'settings'
+  const shouldLoadVocabulary = page === 'exercises' || page === 'story' || page === 'reader' || page === 'tutor'
   const [words, vocabulary, wordsLoading, wordsError] = useVocabulary({
     enabled: shouldLoadVocabulary,
   })
@@ -157,7 +151,6 @@ export function AppShell() {
     () => (Array.isArray(storedReviewLogs) ? storedReviewLogs : []),
     [storedReviewLogs],
   )
-  const [dailyStats, setDailyStats] = useState<DailyReviewStats[]>([])
   const [storedExerciseAttempts, setExerciseAttempts, attemptsLoading, attemptsError] = useExtensionStorage<ExerciseAttemptEntry[] | null>(
     EXERCISE_ATTEMPTS_STORAGE_KEY,
     [],
@@ -166,6 +159,20 @@ export function AppShell() {
     () => (Array.isArray(storedExerciseAttempts) ? storedExerciseAttempts : []),
     [storedExerciseAttempts],
   )
+  const aggregatePage = page === 'overview' || page === 'analytics' ? page : null
+  const {
+    aggregate,
+    aggregateError,
+    aggregateLoading,
+    reviewSummary,
+    reviewSummaryError,
+    reviewSummaryLoading,
+  } = useDashboardAggregate({
+    page: aggregatePage ?? 'overview',
+    reviewLogs,
+    exerciseAttempts,
+    enabled: aggregatePage !== null,
+  })
   const schedulerOptions = useMemo(
     () => ({
       desiredRetention: settings.fsrsDesiredRetention,
@@ -174,8 +181,12 @@ export function AppShell() {
     }),
     [settings.fsrsDesiredRetention, settings.fsrsMaximumInterval, settings.fsrsEnableFuzz],
   )
-  const loading = (shouldLoadVocabulary && wordsLoading) || settingsLoading || logsLoading || attemptsLoading
-  const storageError = settingsError ?? logsError ?? attemptsError
+  const dashboardError = aggregatePage !== null ? aggregateError ?? reviewSummaryError : undefined
+  const dashboardLoading = aggregatePage !== null && !dashboardError && (
+    aggregateLoading || reviewSummaryLoading || !aggregate || !reviewSummary
+  )
+  const loading = (shouldLoadVocabulary && wordsLoading) || settingsLoading || logsLoading || attemptsLoading || dashboardLoading
+  const storageError = settingsError ?? logsError ?? attemptsError ?? dashboardError
   const dir = isRtlLanguage(settings.learningLanguage) ? 'rtl' : 'ltr'
   const { addWord, updateWord, removeWord, applyReview, undoReview, resetWords, resetAllLearningData, loadDemoWords } = vocabulary
 
@@ -188,31 +199,6 @@ export function AppShell() {
       document.documentElement.setAttribute('dir', dir)
     }
   }, [dir])
-
-  // Backfill the capped log list for log changes, and refresh aggregates after
-  // transactional review/reset revisions even if the cache write failed.
-  useEffect(() => {
-    let cancelled = false
-    let generation = 0
-    const refresh = async (backfill: boolean) => {
-      const currentGeneration = ++generation
-      try {
-        if (backfill) await backfillReviewHistoryFromStorage()
-        const rows = await getDailyReviewStats(Number.POSITIVE_INFINITY)
-        if (!cancelled && currentGeneration === generation) setDailyStats(rows)
-      } catch (error) {
-        console.warn('[Vocabuild] Could not load review history.', error)
-      }
-    }
-    void refresh(true)
-    const unsubscribe = extensionStorage.subscribe((changedKey) => {
-      if (changedKey === VOCAB_REVISION_KEY) void refresh(false)
-    })
-    return () => {
-      cancelled = true
-      unsubscribe()
-    }
-  }, [reviewLogs])
 
   if (shouldLoadVocabulary && wordsError) {
     return (
@@ -332,11 +318,11 @@ export function AppShell() {
                 Loading your vocabulary…
               </p>
             )}
-            {!loading && page === 'overview' && (
+            {!loading && !dashboardError && aggregate && reviewSummary && page === 'overview' && (
               <OverviewPage
-                words={words}
+                aggregate={aggregate}
+                reviewSummary={reviewSummary}
                 reviewLogs={reviewLogs}
-                dailyStats={dailyStats}
                 dailyGoal={settings.dailyGoal}
                 onNavigate={setPage}
               />
@@ -346,7 +332,6 @@ export function AppShell() {
             )}
             {!loading && page === 'review' && (
               <ReviewPage
-                words={words}
                 onApplyReview={applyReview}
                 onUndoReview={undoReview}
                 schedulerOptions={schedulerOptions}
@@ -373,13 +358,13 @@ export function AppShell() {
             )}
             {!loading && page === 'reader' && <ReaderPage words={words} onAdd={addWord} />}
             {!loading && page === 'tutor' && <TutorPage words={words} />}
-            {!loading && page === 'analytics' && (
+            {!loading && !dashboardError && aggregate && reviewSummary && page === 'analytics' && (
               <AnalyticsPage
-                words={words}
+                aggregate={aggregate}
+                reviewSummary={reviewSummary}
                 reviewLogs={reviewLogs}
                 exerciseAttempts={exerciseAttempts}
                 dailyGoal={settings.dailyGoal}
-                dailyStats={dailyStats}
               />
             )}
             {!loading && page === 'settings' && (

@@ -173,6 +173,7 @@ class LookupResponse(BaseModel):
     """Body returned by ``POST /lookup``."""
 
     word: str
+    lemma: str | None = Field(default=None, max_length=120)
     language: str = "nl"
     meanings: list[Meaning] = Field(default_factory=list)
     examples: list[Example]
@@ -189,6 +190,8 @@ class GroqSenseResponse(BaseModel):
 
     model_config = ConfigDict(str_strip_whitespace=True)
 
+    source_language: str = Field(pattern=r"^[a-z]{2}$")
+    lemma: str | None = Field(default=None, max_length=120)
     sense_summary: str = Field(min_length=1, max_length=500)
     part_of_speech: str = Field(default="", max_length=64)
     entry: WordEntry | None = None

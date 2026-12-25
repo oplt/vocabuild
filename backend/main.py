@@ -55,6 +55,23 @@ logger = logging.getLogger("vocabuild")
 CACHE_MAX_ENTRIES = 500
 DICTIONARY_BUDGET_SECONDS = 6.0
 _dictionary_pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="dictionary")
+_dictionary_slots = threading.BoundedSemaphore(16)
+
+
+def _submit_dictionary(word: str):
+    if not _dictionary_slots.acquire(blocking=False):
+        return None
+    # The Wiktionary page is fetched without knowing the language yet; the
+    # definitions are filtered once Groq reports the detected source language.
+    try:
+        future = _dictionary_pool.submit(dictionary.prefetch, word)
+    except BaseException:
+        _dictionary_slots.release()
+        raise
+    future.add_done_callback(lambda _: _dictionary_slots.release())
+    return future
+
+
 _cache: "OrderedDict[str, LookupResponse]" = OrderedDict()
 _cache_lock = threading.Lock()
 
@@ -147,15 +164,14 @@ def lookup(request: LookupRequest) -> LookupResponse:
     cached = _cache_get(cache_key)
     if cached is not None:
         logger.info(
-            "lookup cache hit word=%r target_lang=%s elapsed_ms=%.0f",
-            request.word,
+            "lookup cache hit target_lang=%s elapsed_ms=%.0f",
             request.target_lang,
             (time.perf_counter() - started_at) * 1000,
         )
         return cached
 
     # 1) Start the dictionary lookup in the background so it runs alongside Groq.
-    dictionary_future = _dictionary_pool.submit(dictionary.lookup_word, request.word)
+    dictionary_future = _submit_dictionary(request.word)
 
     # 2) Generate the sense summary and five examples with Groq.
     try:
@@ -166,12 +182,12 @@ def lookup(request: LookupRequest) -> LookupResponse:
             context=request.context,
         )
     except groq_service.GroqServiceError as error:
+        if dictionary_future is not None:
+            dictionary_future.cancel()
         logger.warning(
-            "Groq lookup failed word=%r code=%s status=%s: %s",
-            request.word,
+            "Groq lookup failed code=%s status=%s",
             error.code,
             error.status_code,
-            error.message,
         )
         raise HTTPException(
             status_code=error.status_code,
@@ -179,13 +195,19 @@ def lookup(request: LookupRequest) -> LookupResponse:
             headers=error.headers or None,
         ) from error
 
-    # 3) Collect the best-effort dictionary data.
+    # 3) Collect the best-effort dictionary data for the detected language.
     dictionary_ok = True
     try:
+        if dictionary_future is None:
+            raise RuntimeError("Dictionary queue is full")
         remaining = DICTIONARY_BUDGET_SECONDS - (time.perf_counter() - started_at)
-        meanings = dictionary_future.result(timeout=max(0.0, remaining))
+        dictionary_future.result(timeout=max(0.0, remaining))
+        # The background fetch warmed the cache, so this only filters sections.
+        meanings = dictionary.lookup_word(request.word, generated.source_language)
     except Exception as error:  # noqa: BLE001 - keep the endpoint available
-        logger.warning("Dictionary unavailable for %r: %r", request.word, error)
+        if dictionary_future is not None:
+            dictionary_future.cancel()
+        logger.warning("Dictionary unavailable error_type=%s", type(error).__name__)
         meanings, dictionary_ok = [], False
 
     # Show the part of speech used in this sentence first.
@@ -194,7 +216,8 @@ def lookup(request: LookupRequest) -> LookupResponse:
 
     response = LookupResponse(
         word=request.word,
-        language="nl",
+        lemma=generated.lemma,
+        language=generated.source_language,
         meanings=meanings,
         examples=[
             Example(
@@ -212,8 +235,7 @@ def lookup(request: LookupRequest) -> LookupResponse:
         _cache_set(cache_key, response)
 
     logger.info(
-        "lookup complete word=%r target_lang=%s meanings=%d examples=%d elapsed_ms=%.0f",
-        request.word,
+        "lookup complete target_lang=%s meanings=%d examples=%d elapsed_ms=%.0f",
         request.target_lang,
         len(response.meanings),
         len(response.examples),

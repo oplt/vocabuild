@@ -116,8 +116,10 @@ function normalizePartOfSpeech(raw?: string): Word['partOfSpeech'] {
   return 'unknown';
 }
 
-function normalizeIdentityPart(value?: string): string {
-  return (value ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+export const IDENTITY_KEY_VERSION = 'v2';
+
+function canonicalIdentityPart(value?: string): string {
+  return (value ?? '').normalize('NFC').trim().replace(/\s+/gu, ' ');
 }
 
 export function buildWordIdentityKey(parts: {
@@ -126,16 +128,17 @@ export function buildWordIdentityKey(parts: {
   lemma: string;
   sense?: string;
 }): string {
-  return [
-    normalizeIdentityPart(parts.sourceLanguage),
-    normalizeIdentityPart(parts.targetLanguage),
-    normalizeIdentityPart(parts.lemma),
-    normalizeIdentityPart(parts.sense),
-  ].join('|');
+  return JSON.stringify([
+    IDENTITY_KEY_VERSION,
+    canonicalIdentityPart(parts.sourceLanguage).toLowerCase(),
+    canonicalIdentityPart(parts.targetLanguage).toLowerCase(),
+    canonicalIdentityPart(parts.lemma),
+    canonicalIdentityPart(parts.sense),
+  ]);
 }
 
 export function buildLookupIdentityKey(result: LookupResult, targetLang: TargetLang): string {
-  const lemma = result.word;
+  const lemma = result.lemma?.trim() || result.word;
   const sense =
     result.sense_summary?.trim() ||
     result.entry?.definition?.trim() ||
@@ -155,9 +158,15 @@ export function getWordIdentityKey(word: Word): string {
   return buildWordIdentityKey({
     sourceLanguage: word.language,
     targetLanguage: word.targetLanguage,
-    lemma: word.term,
+    lemma: word.lemma?.trim() || word.term,
     sense: word.sense ?? word.definition ?? word.translation,
   });
+}
+
+export interface LookupProvenance {
+  sourceSentence?: string;
+  sourceUrl?: string;
+  sourceTitle?: string;
 }
 
 /**
@@ -169,6 +178,7 @@ export function lookupResultToWord(
   targetLang: TargetLang,
   source = 'Web lookup',
   now = new Date(),
+  provenance?: LookupProvenance,
 ): Word {
   const primaryMeaning = result.meanings[0];
   const primaryExample = result.examples[0];
@@ -177,16 +187,24 @@ export function lookupResultToWord(
   const definition = entry?.definition?.trim() || primaryMeaning?.definition?.trim();
   const sense = result.sense_summary?.trim() || definition || translation;
   const identityKey = buildLookupIdentityKey(result, targetLang);
+  const lemma = result.lemma?.trim();
+  const sourceSentence = provenance?.sourceSentence?.trim();
+  const sourceUrl = provenance?.sourceUrl?.trim();
+  const sourceTitle = provenance?.sourceTitle?.trim();
 
   return {
-    id: `w_${now.getTime()}_${result.word.trim().toLowerCase().replace(/\s+/g, '_')}`,
+    id: `w_${crypto.randomUUID()}`,
     term: result.word.trim(),
+    ...(lemma ? { lemma } : {}),
     translation: translation || '—',
     ...(definition ? { definition } : {}),
     ...(sense ? { sense } : {}),
     partOfSpeech: normalizePartOfSpeech(entry?.part_of_speech || primaryMeaning?.part_of_speech),
     example: primaryExample?.sentence ?? '',
     exampleTranslation: primaryExample?.translation,
+    ...(sourceSentence ? { sourceSentence } : {}),
+    ...(sourceUrl ? { sourceUrl } : {}),
+    ...(sourceTitle ? { sourceTitle } : {}),
     language: result.language,
     targetLanguage: targetLang,
     identityKey,

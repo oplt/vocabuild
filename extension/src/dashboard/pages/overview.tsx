@@ -1,32 +1,39 @@
 import { ArrowRight, BookText, Bot, Layers, TriangleAlert } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import type { FSRSReviewLogEntry } from '@/lib/fsrs'
-import type { DailyReviewStats } from '@/lib/review-history'
-import { computeLearningStats, DEFAULT_DAILY_GOAL } from '@/lib/stats'
+import type { DailyReviewStats, ReviewHistorySummary } from '@/lib/review-history'
+import { computeLearningStats, computeLearningStatsFromAggregate, DEFAULT_DAILY_GOAL } from '@/lib/stats'
 import type { Word } from '@/lib/vocab-data'
+import type { WordAggregate } from '@/lib/word-aggregate'
 import type { PageId } from '../app-shell'
 import { LineChart } from '../charts'
 import { MasteryBar, Panel, ProgressRing, Stat } from '../primitives'
 
 export function OverviewPage({
-  words,
+  words = [],
+  aggregate,
   reviewLogs = [],
   dailyStats,
+  reviewSummary,
   dailyGoal = DEFAULT_DAILY_GOAL,
   onNavigate,
 }: {
-  words: Word[]
+  words?: Word[]
+  aggregate?: WordAggregate
   reviewLogs?: FSRSReviewLogEntry[]
   dailyStats?: DailyReviewStats[]
+  reviewSummary?: ReviewHistorySummary
   dailyGoal?: number
   onNavigate: (page: PageId) => void
 }) {
-  const stats = computeLearningStats(words, reviewLogs, dailyGoal, new Date(), dailyStats)
-  const atRisk = [...words]
+  const stats = aggregate
+    ? computeLearningStatsFromAggregate(aggregate, reviewLogs, dailyGoal, new Date(), dailyStats, reviewSummary)
+    : computeLearningStats(words, reviewLogs, dailyGoal, new Date(), dailyStats, reviewSummary)
+  const atRisk = aggregate?.atRisk ?? [...words]
     .filter((w) => w.lapses >= 2)
     .sort((a, b) => a.strength - b.strength)
     .slice(0, 4)
-  const weakest = [...words]
+  const weakest = aggregate?.weakest ?? [...words]
     .filter((w) => w.status !== 'mastered')
     .sort((a, b) => a.strength - b.strength)
     .slice(0, 5)

@@ -26,6 +26,15 @@ import {
     type WordStatus,
 } from './vocab-data';
 import { VOCAB_REVISION_KEY } from './revision';
+import {streamStringKeyChunks} from './streaming';
+import {
+    compareDueWords,
+    createWordAggregate,
+    dueWordCursor,
+    type DueWordCursor,
+    type WordAggregate,
+    type WordAggregateOptions,
+} from './word-aggregate';
 
 const LEGACY_WORDS_KEY = 'words';
 const LEGACY_MIGRATION_MARKER = 'legacy-words-migrated';
@@ -526,6 +535,83 @@ export async function listWordsPage(
 export async function countWords(): Promise<number> {
     await ensureMigrated();
     return getDatabase().words.count();
+}
+
+export interface VocabularyAggregateOptions extends WordAggregateOptions {
+    now?: Date;
+}
+
+/** Streams vocabulary rows into bounded dashboard aggregates. */
+export async function getVocabularyAggregate(
+    options: VocabularyAggregateOptions = {},
+): Promise<WordAggregate> {
+    await ensureMigrated();
+    const {now = new Date(), ...aggregateOptions} = options;
+    const aggregate = createWordAggregate(now, {
+        newestFirstTies: true,
+        ...aggregateOptions,
+    });
+    await streamStringKeyChunks(getDatabase().words, 'id', (rows) => {
+        for (const row of rows) {
+            aggregate.add(normalizeWord(toPublicWord(row), now));
+        }
+    });
+    return aggregate.finish();
+}
+
+export interface DueWordsPage {
+    words: Word[];
+    total: number;
+    nextCursor?: DueWordCursor;
+}
+
+/** Returns one strength-ordered due page without materializing all due words. */
+export async function listDueWordsPage(
+    pageSize = 100,
+    cursor?: DueWordCursor,
+    now = new Date(),
+): Promise<DueWordsPage> {
+    await ensureMigrated();
+    const normalizedSize = Number.isFinite(pageSize) ? Math.floor(pageSize) : 100;
+    const limit = Math.min(200, Math.max(1, normalizedSize));
+    if (
+        cursor &&
+        (!Number.isFinite(cursor.strength) ||
+            !Number.isFinite(cursor.createdAt) ||
+            typeof cursor.id !== 'string' ||
+            !cursor.id)
+    ) {
+        throw new Error('Invalid due-word cursor.');
+    }
+
+    let words: Word[] = [];
+    let total = 0;
+    let beforeCursor = 0;
+    await streamStringKeyChunks(getDatabase().words, 'id', (rows) => {
+        const candidates: Word[] = [];
+        for (const row of rows) {
+            if (!isWordDue(row, now)) continue;
+            total += 1;
+            if (cursor && compareDueWords(row, cursor) <= 0) {
+                beforeCursor += 1;
+                continue;
+            }
+            candidates.push(row);
+        }
+        if (candidates.length === 0) return;
+        candidates.sort(compareDueWords);
+        words = [...words, ...candidates.slice(0, limit)]
+            .sort(compareDueWords)
+            .slice(0, limit);
+    });
+
+    const last = words.at(-1);
+    const hasMore = total - beforeCursor > words.length;
+    return {
+        words: words.map((word) => normalizeWord(word, now)),
+        total,
+        ...(hasMore && last ? {nextCursor: dueWordCursor(last)} : {}),
+    };
 }
 
 export interface SearchWordsOptions {

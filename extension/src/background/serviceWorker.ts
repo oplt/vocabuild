@@ -6,17 +6,16 @@ import { isTargetLang, loadSettings } from '../lib/settings';
 import { loadUnifiedSettings } from '../lib/settings-repository';
 import {
   backfillReviewHistory,
-  getDailyReviewStats,
+  getReviewHistorySummary,
 } from '../lib/review-history';
-import { computeLearningStats, toPopupStats } from '../lib/stats';
+import { computeLearningStatsFromAggregate, toPopupStats } from '../lib/stats';
 import type {
   VocabStatusResponse,
   VocabToggleResponse,
 } from '../lib/types';
-import { EMPTY_WORDS, type Word } from '../lib/vocab-data';
 import {
+  getVocabularyAggregate,
   isWordSaved,
-  listWords,
   parseWordPayload,
   toggleWordSaved,
 } from '../lib/vocab-storage';
@@ -32,6 +31,25 @@ import type {
 } from '../lib/types';
 
 const CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+const CACHE_INDEX_KEY = 'vocabuild:lookup-cache-index';
+const CACHE_MAX_ENTRIES = 200;
+const CACHE_MAX_BYTES = 2 * 1024 * 1024;
+const CACHE_PRUNE_ALARM = 'vocabuild-cache-prune';
+
+interface CacheIndexEntry {
+  expiresAt: number;
+  lastAccessedAt: number;
+  bytes: number;
+}
+
+type CacheIndex = Record<string, CacheIndexEntry>;
+
+async function readCacheIndex(): Promise<CacheIndex> {
+  const stored = await chrome.storage.local.get(CACHE_INDEX_KEY);
+  const raw = stored[CACHE_INDEX_KEY];
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  return { ...(raw as CacheIndex) };
+}
 const MAX_WORD_LENGTH = 80;
 const MAX_SENTENCE_LENGTH = 2000;
 const MAX_CONTEXT_LENGTH = 3000;
@@ -56,16 +74,16 @@ function isCacheEntry(value: unknown): value is CacheEntry {
 }
 
 /**
- * Cache key deliberately matches the spec: word + sentence + target language.
- * The sentence is kept verbatim so the same word in a different context gets
- * its own sense-matched examples.
+ * Serialize the complete lookup identity so delimiters in user text cannot
+ * make distinct lookups share a cache entry.
  */
 export function buildCacheKey(
   word: string,
   sentence: string,
   targetLang: TargetLang,
+  context = '',
 ): string {
-  return `${word.trim()}|${sentence.trim()}|${targetLang}`;
+  return `lookup:v2:${JSON.stringify([word.trim(), sentence.trim(), targetLang, context.trim()])}`;
 }
 
 async function readCache(key: string): Promise<LookupResult | null> {
@@ -81,7 +99,18 @@ async function readCache(key: string): Promise<LookupResult | null> {
 
     if (entry.expiresAt <= Date.now()) {
       await chrome.storage.local.remove(key);
+      const index = await readCacheIndex();
+      if (key in index) {
+        delete index[key];
+        await chrome.storage.local.set({ [CACHE_INDEX_KEY]: index });
+      }
       return null;
+    }
+
+    const index = await readCacheIndex();
+    if (index[key]) {
+      index[key] = { ...index[key], lastAccessedAt: Date.now() };
+      await chrome.storage.local.set({ [CACHE_INDEX_KEY]: index });
     }
 
     return entry.data;
@@ -98,25 +127,62 @@ async function writeCache(key: string, data: LookupResult): Promise<void> {
     cachedAt,
     expiresAt: cachedAt + CACHE_TTL_MS,
   };
+  const bytes = new TextEncoder().encode(JSON.stringify(entry)).length;
 
   try {
-    await chrome.storage.local.set({ [key]: entry });
+    const index = await readCacheIndex();
+    const expiredKeys: string[] = [];
+    for (const [k, meta] of Object.entries(index)) {
+      if (meta.expiresAt <= cachedAt) {
+        expiredKeys.push(k);
+        delete index[k];
+      }
+    }
+
+    index[key] = { expiresAt: entry.expiresAt, lastAccessedAt: cachedAt, bytes };
+
+    const active = Object.entries(index).sort(
+      (a, b) => a[1].lastAccessedAt - b[1].lastAccessedAt,
+    );
+    let totalBytes = active.reduce((sum, [, meta]) => sum + meta.bytes, 0);
+    const evictedKeys: string[] = [...expiredKeys];
+
+    while (
+      active.length > 1 &&
+      (active.length > CACHE_MAX_ENTRIES || totalBytes > CACHE_MAX_BYTES)
+    ) {
+      const [evictKey, evictMeta] = active.shift()!;
+      if (evictKey === key) {
+        active.push([evictKey, evictMeta]);
+        break;
+      }
+      delete index[evictKey];
+      totalBytes -= evictMeta.bytes;
+      evictedKeys.push(evictKey);
+    }
+
+    if (evictedKeys.length > 0) {
+      await chrome.storage.local.remove(evictedKeys);
+    }
+    await chrome.storage.local.set({ [key]: entry, [CACHE_INDEX_KEY]: index });
   } catch (error) {
     // A full/disabled storage area must never break a successful lookup.
     console.warn('[Vocabuild] Could not write the lookup cache.', error);
   }
 }
 
-async function pruneExpiredCache(): Promise<void> {
+export async function pruneExpiredCache(): Promise<void> {
   try {
-    const all = await chrome.storage.local.get(null);
+    const index = await readCacheIndex();
     const now = Date.now();
-    const expiredKeys = Object.entries(all)
-      .filter(([, value]) => isCacheEntry(value) && value.expiresAt <= now)
+    const expiredKeys = Object.entries(index)
+      .filter(([, meta]) => meta.expiresAt <= now)
       .map(([key]) => key);
 
     if (expiredKeys.length > 0) {
+      for (const key of expiredKeys) delete index[key];
       await chrome.storage.local.remove(expiredKeys);
+      await chrome.storage.local.set({ [CACHE_INDEX_KEY]: index });
     }
   } catch (error) {
     console.warn('[Vocabuild] Could not prune the lookup cache.', error);
@@ -166,7 +232,7 @@ async function handleLookup(message: Record<string, unknown>): Promise<LookupRes
   const settings = await loadSettings();
   const targetLang = parsed.targetLang ?? settings.targetLang;
 
-  const cacheKey = buildCacheKey(parsed.word, parsed.sentence, targetLang);
+  const cacheKey = buildCacheKey(parsed.word, parsed.sentence, targetLang, parsed.context);
   const cached = await readCache(cacheKey);
   if (cached) {
     await recordHistory(parsed.word, targetLang, cached).catch((error: unknown) => {
@@ -324,29 +390,29 @@ async function handleGetStats() {
     chrome.storage.local.get([logsKey]),
     loadUnifiedSettings(),
   ]);
-  let words: Word[] = EMPTY_WORDS;
-  try {
-    words = await listWords();
-  } catch (error) {
-    console.warn('[Vocabuild] Could not read vocabulary for stats.', error);
-    return { ok: false as const };
-  }
   const logs = Array.isArray(stored[logsKey])
     ? (stored[logsKey] as FSRSReviewLogEntry[])
     : [];
-  await backfillReviewHistory(logs);
-  const dailyStats = await getDailyReviewStats(Number.POSITIVE_INFINITY, true);
-  const stats = computeLearningStats(
-    words,
-    logs,
-    unified.dailyGoal,
-    new Date(),
-    dailyStats,
-  );
-  return {
-    ok: true as const,
-    stats: toPopupStats(stats),
-  };
+  try {
+    const aggregate = await getVocabularyAggregate();
+    await backfillReviewHistory(logs);
+    const reviewSummary = await getReviewHistorySummary();
+    const stats = computeLearningStatsFromAggregate(
+      aggregate,
+      logs,
+      unified.dailyGoal,
+      new Date(),
+      undefined,
+      reviewSummary,
+    );
+    return {
+      ok: true as const,
+      stats: toPopupStats(stats),
+    };
+  } catch (error) {
+    console.warn('[Vocabuild] Could not read stats.', error);
+    return { ok: false as const };
+  }
 }
 
 async function handleVocabStatus(message: Record<string, unknown>): Promise<VocabStatusResponse> {
@@ -513,8 +579,16 @@ chrome.runtime.onMessage.addListener(
 
 chrome.runtime.onInstalled.addListener(() => {
   void pruneExpiredCache();
+  chrome.alarms?.create?.(CACHE_PRUNE_ALARM, { periodInMinutes: 60 });
 });
 
 chrome.runtime.onStartup.addListener(() => {
   void pruneExpiredCache();
+  chrome.alarms?.create?.(CACHE_PRUNE_ALARM, { periodInMinutes: 60 });
+});
+
+chrome.alarms?.onAlarm?.addListener?.((alarm) => {
+  if (alarm.name === CACHE_PRUNE_ALARM) {
+    void pruneExpiredCache();
+  }
 });

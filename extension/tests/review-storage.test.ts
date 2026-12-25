@@ -8,9 +8,11 @@ import type {
 import type {
     DailyReviewStats,
     ReviewRow,
+    WordRow,
 } from '../src/lib/local-database';
 import type {Word} from '../src/lib/vocab-data';
 import type {ReviewUpdate} from '../src/lib/vocab-storage';
+import {streamStringKeyChunks} from '../src/lib/streaming';
 
 type LocalDatabaseModule = typeof import('../src/lib/local-database');
 type TestContext = {
@@ -583,5 +585,224 @@ describe('review history', () => {
             days: 2,
             byRating: {again: 1, hard: 1, good: 1, easy: 1},
         });
+    });
+});
+
+describe('dashboard aggregate and pagination queries', () => {
+    const DAY = 24 * 60 * 60 * 1000;
+
+    function storedWord(word: Word, createdAt: number): WordRow {
+        return {
+            ...word,
+            identityKey: word.identityKey ?? `identity-${word.id}`,
+            createdAt,
+            updatedAt: createdAt,
+        };
+    }
+
+    it('reads keyset chunks without overlap', async () => {
+        await context.db.words.bulkPut(
+            ['e', 'c', 'a', 'd', 'b'].map((id, index) =>
+                storedWord(makeWord(id, id), index + 1),
+            ),
+        );
+        const chunks: string[][] = [];
+
+        await streamStringKeyChunks(
+            context.db.words,
+            'id',
+            (rows) => {
+                chunks.push(rows.map((row) => row.id));
+            },
+            2,
+        );
+
+        expect(chunks).toEqual([['a', 'b'], ['c', 'd'], ['e']]);
+    });
+
+    it('streams vocabulary counts, top lists, growth, and due forecasts', async () => {
+        const now = new Date(2025, 0, 10, 12);
+        const currentCard = context.fsrs.createNewWordCard(now);
+        const pastCard = {
+            ...currentCard,
+            due: new Date(now.getTime() - DAY).toISOString(),
+        };
+        const futureCard = {
+            ...currentCard,
+            due: new Date(now.getTime() + 5 * DAY).toISOString(),
+        };
+        const rows = [
+            storedWord(
+                {
+                    ...makeWord('old', 'old', pastCard),
+                    status: 'mastered',
+                    strength: 10,
+                    lapses: 2,
+                },
+                now.getTime() - 10 * DAY,
+            ),
+            storedWord(
+                {
+                    ...makeWord('weak', 'weak', futureCard),
+                    status: 'learning',
+                    strength: 20,
+                },
+                now.getTime() - DAY,
+            ),
+            storedWord(
+                {...makeWord('new', 'new', currentCard), strength: 30},
+                now.getTime(),
+            ),
+        ];
+        await context.db.words.bulkPut(rows);
+
+        const aggregate = await context.storage.getVocabularyAggregate({now});
+
+        expect(aggregate).toMatchObject({
+            totalVocabulary: 3,
+            masteredCount: 1,
+            learningCount: 1,
+            newCount: 1,
+            dueCount: 2,
+            addedThisWeek: 2,
+            sources: [{source: 'Test', count: 3}],
+            weakVocabulary: [],
+        });
+        expect(aggregate.atRisk.map((word) => word.id)).toEqual(['old']);
+        expect(aggregate.weakest.map((word) => word.id)).toEqual(['weak', 'new']);
+        expect(aggregate.growth.at(-1)?.value).toBe(3);
+        expect(aggregate.dueForecast.map((point) => point.value)).toEqual([
+            2, 0, 0, 0, 0, 1, 0,
+        ]);
+    });
+
+    it('preserves newest-first top-list ties', async () => {
+        const rows = Array.from({length: 6}, (_, index) =>
+            storedWord(
+                {
+                    ...makeWord(`word-${index}`, `word ${index}`),
+                    status: 'learning',
+                    strength: 50,
+                    lapses: 2,
+                },
+                (index + 1) * 100,
+            ),
+        );
+        await context.db.words.bulkPut(rows);
+
+        const aggregate = await context.storage.getVocabularyAggregate({
+            now: new Date(2025, 0, 10, 12),
+        });
+
+        expect(aggregate.atRisk.map((word) => word.id)).toEqual([
+            'word-5', 'word-4', 'word-3', 'word-2',
+        ]);
+        expect(aggregate.weakest.map((word) => word.id)).toEqual([
+            'word-5', 'word-4', 'word-3', 'word-2', 'word-1',
+        ]);
+    });
+
+    it('paginates due words with stable strength and newest-first cursors', async () => {
+        const now = new Date(2025, 0, 10, 12);
+        const currentCard = context.fsrs.createNewWordCard(now);
+        const futureCard = {
+            ...currentCard,
+            due: new Date(now.getTime() + 5 * DAY).toISOString(),
+        };
+        const rows = [
+            storedWord(
+                {...makeWord('b', 'b', currentCard), strength: 20},
+                200,
+            ),
+            storedWord(
+                {...makeWord('a', 'a', currentCard), strength: 10},
+                100,
+            ),
+            storedWord(
+                {...makeWord('c', 'c', currentCard), strength: 20},
+                300,
+            ),
+            storedWord(
+                {...makeWord('future', 'future', futureCard), strength: 0},
+                400,
+            ),
+        ];
+        await context.db.words.bulkPut(rows);
+
+        const first = await context.storage.listDueWordsPage(2, undefined, now);
+
+        // listWords orders equal timestamps newest-first; review sorting keeps
+        // that order within each strength bucket.
+        expect(first.words.map((word) => word.id)).toEqual(['a', 'c']);
+        expect(first.total).toBe(3);
+        expect(first.nextCursor).toEqual({
+            strength: 20,
+            createdAt: 300,
+            id: 'c',
+        });
+
+        const second = await context.storage.listDueWordsPage(
+            2,
+            first.nextCursor,
+            now,
+        );
+        expect(second.words.map((word) => word.id)).toEqual(['b']);
+        expect(second.total).toBe(3);
+        expect(second.nextCursor).toBeUndefined();
+    });
+
+    it('keeps lifetime review totals beyond the 365-row chart window', async () => {
+        const now = new Date(2025, 0, 10, 12);
+        const todayKey = localDay(now);
+        const yesterdayKey = localDay(
+            new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 12),
+        );
+        const oldestKey = localDay(
+            new Date(now.getFullYear(), now.getMonth(), now.getDate() - 365, 12),
+        );
+        const rows: DailyReviewStats[] = [];
+        for (let offset = 365; offset >= 0; offset -= 1) {
+            const date = new Date(
+                now.getFullYear(),
+                now.getMonth(),
+                now.getDate() - offset,
+                12,
+            );
+            const day = localDay(date);
+            if (day === todayKey) rows.push(dayStats(day, 2, 0, 0, 2, 0));
+            else if (day === yesterdayKey) rows.push(dayStats(day, 1, 1, 0, 0, 0));
+            else if (day === oldestKey) rows.push(dayStats(day, 5, 0, 0, 5, 0));
+            else rows.push(dayStats(day, 0));
+        }
+        await context.db.daily.bulkPut(rows);
+
+        const summary = await context.history.getReviewHistorySummary(now);
+
+        expect(summary).toEqual({
+            totals: {
+                reviews: 8,
+                days: 366,
+                byRating: {again: 1, hard: 0, good: 7, easy: 0},
+            },
+            reviewedToday: 2,
+            streakDays: 2,
+        });
+
+        const chartRows = await context.history.getDailyReviewStats(365);
+        expect(chartRows).toHaveLength(365);
+        expect(chartRows.some((row) => row.day === oldestKey)).toBe(false);
+        expect(chartRows.reduce((sum, row) => sum + row.reviews, 0)).toBe(3);
+    });
+
+    it('propagates lifetime summary read failures', async () => {
+        await context.history.ensureReviewHistoryReady();
+        vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        vi.spyOn(context.db.daily, 'orderBy').mockImplementation(() => {
+            throw new Error('forced summary read failure');
+        });
+
+        await expect(
+            context.history.getReviewHistorySummary(),
+        ).rejects.toThrow('forced summary read failure');
     });
 });

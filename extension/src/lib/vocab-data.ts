@@ -15,12 +15,16 @@ export type SerializedFSRSCard = {
 export type Word = {
     id: string
     term: string
+    lemma?: string
     translation: string
     definition?: string
     sense?: string
     partOfSpeech: 'noun' | 'verb' | 'adjective' | 'adverb' | 'phrase' | 'unknown'
     example: string
     exampleTranslation?: string
+    sourceSentence?: string
+    sourceUrl?: string
+    sourceTitle?: string
     language?: string
     targetLanguage?: string
     identityKey?: string

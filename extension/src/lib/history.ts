@@ -62,6 +62,18 @@ export function parseHistoryEntries(raw: unknown): HistoryEntry[] {
 }
 
 function extractTargetLangFromCacheKey(key: string): TargetLang {
+  if (key.startsWith('lookup:v2:')) {
+    try {
+      const tuple: unknown = JSON.parse(key.slice('lookup:v2:'.length));
+      if (Array.isArray(tuple) && tuple.length === 4) {
+        const targetLang: unknown = tuple[2];
+        if (isTargetLang(targetLang)) return targetLang;
+      }
+    } catch {
+      // Invalid serialized keys fall back to the legacy format below.
+    }
+  }
+
   const suffix = key.slice(key.lastIndexOf('|') + 1);
   return isTargetLang(suffix) ? suffix : 'en';
 }

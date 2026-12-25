@@ -1,7 +1,7 @@
 import type { AnchorRect, SelectionInfo } from '../lib/types';
 
 /** The single-word rule from the product spec. */
-const SINGLE_WORD_RE = /^['’]?\p{L}+(?:['’-]\p{L}+)*-?$/u;
+const SINGLE_WORD_RE = /^['’]?\p{L}[\p{L}\p{M}]*(?:['’\- ]\p{L}[\p{L}\p{M}]*)*$/u;
 const HAS_LETTER_RE = /\p{L}/u;
 const WHITESPACE_RE = /\s+/g;
 
@@ -52,17 +52,45 @@ const BLOCK_TAGS = new Set([
   'UL',
 ]);
 
+let cachedSegmenterLocale: string | null = null;
 let sentenceSegmenter: Intl.Segmenter | null | undefined;
 
-function getSentenceSegmenter(): Intl.Segmenter | null {
-  if (sentenceSegmenter !== undefined) return sentenceSegmenter;
+function getSelectionLocale(preferredLang?: string): string {
+  const candidate =
+    preferredLang?.trim() ||
+    (typeof document !== 'undefined' ? document.documentElement?.lang?.trim() : '') ||
+    (typeof navigator !== 'undefined' ? navigator.language?.trim() : '') ||
+    'en';
+  return candidate || 'en';
+}
+
+function toLocaleLower(text: string, locale: string): string {
+  try {
+    return text.toLocaleLowerCase(locale);
+  } catch {
+    return text.toLowerCase();
+  }
+}
+
+function getSentenceSegmenter(locale: string): Intl.Segmenter | null {
+  if (sentenceSegmenter !== undefined && cachedSegmenterLocale === locale) {
+    return sentenceSegmenter;
+  }
+  cachedSegmenterLocale = locale;
   try {
     sentenceSegmenter =
       typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function'
-        ? new Intl.Segmenter('nl', { granularity: 'sentence' })
+        ? new Intl.Segmenter(locale, { granularity: 'sentence' })
         : null;
   } catch {
-    sentenceSegmenter = null;
+    try {
+      sentenceSegmenter =
+        typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function'
+          ? new Intl.Segmenter('en', { granularity: 'sentence' })
+          : null;
+    } catch {
+      sentenceSegmenter = null;
+    }
   }
   return sentenceSegmenter;
 }
@@ -83,8 +111,8 @@ function normalizeText(text: string): string {
 
 function joinsWord(text: string, i: number, step: number): boolean {
   const char = text.charAt(i);
-  if (/[\p{L}-]/u.test(char)) return true;
-  return /['’]/.test(char) && /\p{L}/u.test(text.charAt(i + step));
+  if (/[\p{L}\p{M}-]/u.test(char)) return true;
+  return /['’]/.test(char) && /[\p{L}\p{M}]/u.test(text.charAt(i + step));
 }
 
 function isWholeWordAt(text: string, index: number, wordLength: number): boolean {
@@ -188,8 +216,9 @@ function findSentenceSpan(
   text: string,
   wordStart: number,
   wordEnd: number,
+  locale: string,
 ): SentenceSpan {
-  const segmenter = getSentenceSegmenter();
+  const segmenter = getSentenceSegmenter(locale);
   if (segmenter) {
     for (const segment of segmenter.segment(text)) {
       const start = segment.index;
@@ -246,7 +275,11 @@ interface SurroundingText {
   context: string;
 }
 
-function extractSurroundingText(range: Range, word: string): SurroundingText {
+function extractSurroundingText(
+  range: Range,
+  word: string,
+  locale: string,
+): SurroundingText {
   const block = findBlockContainer(range.commonAncestorContainer);
 
   let rawText = '';
@@ -261,8 +294,8 @@ function extractSurroundingText(range: Range, word: string): SurroundingText {
   const blockText = normalizeText(rawText);
   if (!blockText) return { sentence: word, context: word };
 
-  const lowerText = blockText.toLocaleLowerCase('nl');
-  const lowerWord = word.toLocaleLowerCase('nl');
+  const lowerText = toLocaleLower(blockText, locale);
+  const lowerWord = toLocaleLower(word, locale);
 
   // Figure out which occurrence of the word was selected by counting matching
   // words in the text from the start of the block to the start of the Range.
@@ -271,7 +304,7 @@ function extractSurroundingText(range: Range, word: string): SurroundingText {
     const prefixRange = document.createRange();
     prefixRange.selectNodeContents(block);
     prefixRange.setEnd(range.startContainer, range.startOffset);
-    const prefix = normalizeText(prefixRange.toString()).toLocaleLowerCase('nl');
+    const prefix = toLocaleLower(normalizeText(prefixRange.toString()), locale);
     occurrence = countWholeOccurrences(prefix, lowerWord);
   } catch {
     occurrence = 0;
@@ -288,7 +321,7 @@ function extractSurroundingText(range: Range, word: string): SurroundingText {
   wordIndex = Math.max(0, wordIndex);
   const wordEnd = Math.min(blockText.length, wordIndex + word.length);
 
-  const span = findSentenceSpan(blockText, wordIndex, wordEnd);
+  const span = findSentenceSpan(blockText, wordIndex, wordEnd, locale);
   let sentence = blockText.slice(span.start, span.end).trim();
 
   if (sentence.length > MAX_SENTENCE_CHARS) {
@@ -319,20 +352,38 @@ function extractSurroundingText(range: Range, word: string): SurroundingText {
   return { sentence, context: context || sentence };
 }
 
+function isEditableOrSensitiveNode(node: Node): boolean {
+  const el =
+    node.nodeType === Node.ELEMENT_NODE
+      ? (node as Element)
+      : node.parentElement;
+  if (!el) return false;
+  if (el instanceof HTMLElement && el.isContentEditable) return true;
+  return el.closest('input, textarea, select, [contenteditable="true"], [contenteditable=""]') !== null;
+}
+
 /**
- * Captures a valid single-word selection together with its containing
+ * Captures a valid word or phrase selection together with its containing
  * sentence, a ±120 character context window and the selection's viewport rect.
  */
-export function captureSelection(): SelectionInfo | null {
+export function captureSelection(preferredLang?: string): SelectionInfo | null {
   const selection = window.getSelection();
   if (!selection || selection.rangeCount === 0 || selection.isCollapsed) return null;
+
+  const range = selection.getRangeAt(0).cloneRange();
+  if (
+    isEditableOrSensitiveNode(range.startContainer) ||
+    isEditableOrSensitiveNode(range.endContainer)
+  ) {
+    return null;
+  }
 
   const word = normalizeText(selection.toString());
   if (!isValidWord(word)) return null;
 
-  const range = selection.getRangeAt(0).cloneRange();
+  const locale = getSelectionLocale(preferredLang);
   const anchor = toAnchorRect(range);
-  const { sentence, context } = extractSurroundingText(range, word);
+  const { sentence, context } = extractSurroundingText(range, word, locale);
 
   return {
     word,

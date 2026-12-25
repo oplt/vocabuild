@@ -52,7 +52,8 @@ function isExample(value: unknown): value is Example {
     typeof value.sentence === 'string' &&
     value.sentence.trim().length > 0 &&
     typeof value.translation === 'string' &&
-    value.translation.trim().length > 0
+    value.translation.trim().length > 0 &&
+    (value.label === undefined || typeof value.label === 'string')
   );
 }
 
@@ -84,6 +85,13 @@ export function isLookupResult(value: unknown): value is LookupResult {
   if (!Array.isArray(value.meanings) || !value.meanings.every(isMeaning)) return false;
   if (!Array.isArray(value.examples) || value.examples.length === 0) return false;
   if (!value.examples.every(isExample)) return false;
+  if (
+    value.lemma !== undefined &&
+    value.lemma !== null &&
+    typeof value.lemma !== 'string'
+  ) {
+    return false;
+  }
   if (
     value.sense_summary !== undefined &&
     value.sense_summary !== null &&
@@ -119,11 +127,12 @@ export function normalizeBaseUrl(raw: string): string {
 
   try {
     const url = new URL(value);
+    if (!['http:', 'https:'].includes(url.protocol) || !url.hostname || url.username || url.password) return '';
     url.hash = '';
     url.search = '';
     return url.toString().replace(/\/+$/, '');
   } catch {
-    return value.replace(/\/+$/, '');
+    return '';
   }
 }
 
@@ -253,7 +262,8 @@ export async function lookupWord(
   apiBaseUrl: string,
   payload: LookupRequestPayload,
 ): Promise<ApiResult<LookupResult>> {
-  const baseUrl = normalizeBaseUrl(apiBaseUrl) || DEFAULT_BASE_URL;
+  const baseUrl = normalizeBaseUrl(apiBaseUrl.trim() || DEFAULT_BASE_URL);
+  if (!baseUrl) return {ok: false, error: {code: 'invalid_request', message: 'Invalid backend URL. Check settings.'}};
   const responseResult = await fetchWithTimeout(`${baseUrl}/lookup`, {
     method: 'POST',
     headers: {
@@ -290,7 +300,8 @@ export async function lookupWord(
 
 /** GET /health — used by the popup's "Test connection" button. */
 export async function checkHealth(apiBaseUrl: string): Promise<TestConnectionResponse> {
-  const baseUrl = normalizeBaseUrl(apiBaseUrl) || DEFAULT_BASE_URL;
+  const baseUrl = normalizeBaseUrl(apiBaseUrl.trim() || DEFAULT_BASE_URL);
+  if (!baseUrl) return {ok: false, error: {code: 'invalid_request', message: 'Invalid backend URL. Check settings.'}};
   const responseResult = await fetchWithTimeout(`${baseUrl}/health`, {
     method: 'GET',
     headers: { Accept: 'application/json' },

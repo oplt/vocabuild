@@ -440,7 +440,7 @@ describe('toggle and saved identity', () => {
 
         expect(first.saved).toBe(true);
         const identityKey = first.word?.identityKey;
-        expect(identityKey).toBe('en|nl|toggle|toggle translation');
+        expect(identityKey).toBe(JSON.stringify(['v2', 'en', 'nl', 'Toggle', 'toggle translation']));
         expect(await context.storage.isWordSaved(`  ${identityKey}  `)).toBe(true);
         expect(await context.storage.isWordSaved('   ')).toBe(false);
         expect(await context.storage.isWordSaved('missing')).toBe(false);

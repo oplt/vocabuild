@@ -267,11 +267,13 @@ Write exactly 5 new sentences in "source_language" (8-18 words, varied topics an
       ];
     }
 
+    const lemma = readText(out.lemma) || undefined;
     const senseSummary = readText(out.sense_summary) || undefined;
     return {
       ok: true,
       data: {
         word: input.word,
+        ...(lemma ? { lemma } : {}),
         language: sourceLang,
         meanings,
         examples,

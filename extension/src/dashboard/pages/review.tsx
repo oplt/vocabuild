@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { RotateCcw, Undo2, Volume2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { useExtensionStorage } from '@/hooks/use-extension-storage'
+import { useDueVocabulary } from '@/hooks/use-due-vocabulary'
 import {
   EXERCISE_ATTEMPTS_STORAGE_KEY,
   gradeWordWithFSRS,
@@ -17,6 +18,7 @@ import {
 } from '@/lib/fsrs'
 import { cn } from '@/lib/utils'
 import type { Word } from '@/lib/vocab-data'
+import { compareDueWords } from '@/lib/word-aggregate'
 import { PageHeader, Panel } from '../primitives'
 
 type Mode = 'flashcards' | 'cloze'
@@ -53,11 +55,13 @@ function normalizeAnswer(value: string) {
 
 export function ReviewPage({
   words,
+  duePageSize = 100,
   onApplyReview,
   onUndoReview,
   schedulerOptions,
 }: {
-  words: Word[]
+  words?: Word[]
+  duePageSize?: number
   onApplyReview: (update: {
     word: Word
     previousWord: Word
@@ -66,6 +70,7 @@ export function ReviewPage({
   onUndoReview: (reviewId: string) => Promise<Word | null>
   schedulerOptions?: FSRSSchedulerOptions
 }) {
+  const due = useDueVocabulary({enabled: words === undefined, pageSize: duePageSize})
   const [nowMs, setNowMs] = useState(() => Date.now())
   const [, setReviewLogs] = useExtensionStorage<FSRSReviewLogEntry[] | null>(REVIEW_LOGS_STORAGE_KEY, [])
   const [, setExerciseAttempts] = useExtensionStorage<ExerciseAttemptEntry[] | null>(EXERCISE_ATTEMPTS_STORAGE_KEY, [])
@@ -87,12 +92,16 @@ export function ReviewPage({
 
   // The queue follows the persisted words and the clock, so cards scheduled a
   // few minutes out by a short-term FSRS step come back without a reload.
+  const paginated = words === undefined
+  const sourceWords = words ?? due.words
   const queue = useMemo(() => {
-    const now = new Date(nowMs)
-    return [...words]
-      .filter((w) => isWordDue(w, now))
-      .sort((a, b) => a.strength - b.strength)
-  }, [words, nowMs])
+    const now = new Date()
+    const filtered = [...sourceWords].filter((word) => isWordDue(word, now))
+    return words
+      ? filtered.sort((a, b) => a.strength - b.strength)
+      : filtered.sort(compareDueWords)
+  }, [sourceWords, nowMs, words])
+  const totalDue = words ? queue.length : due.total
 
   useEffect(() => {
     const timer = window.setInterval(() => setNowMs(Date.now()), DUE_REFRESH_MS)
@@ -105,11 +114,29 @@ export function ReviewPage({
     cardShownAtRef.current = Date.now()
     clozeLockRef.current = null
   }, [currentId])
-  const done = index >= queue.length || !current
+  const done = !due.loading && index >= queue.length && (words !== undefined || !due.hasMore)
   const schedule = useMemo(
-    () => (current ? previewSchedule(current, new Date(nowMs), schedulerOptions) : null),
+    () => (current ? previewSchedule(current, new Date(), schedulerOptions) : null),
     [current, nowMs, schedulerOptions],
   )
+
+  useEffect(() => {
+    if (words === undefined && !due.loading && !done && index >= queue.length && due.hasMore) {
+      void due.loadMore()
+    }
+  }, [words, due.loading, due.hasMore, due.loadMore, index, queue.length, done])
+
+  // A remote revision replaces the loaded pages. Start at the first remaining
+  // card instead of leaving an index that referred to the old page boundary.
+  useEffect(() => {
+    if (paginated) setIndex(0)
+  }, [due.revision, paginated])
+
+  const reloadDue = () => {
+    if (!paginated) return
+    setIndex(0)
+    due.reload()
+  }
 
   const next = async (grade: ReviewGrade) => {
     if (!current || gradingRef.current) return
@@ -148,6 +175,10 @@ export function ReviewPage({
       }
       setUndoIds((ids) => [...ids, reviewLog.id].slice(-20))
       setResults((r) => [...r, grade])
+      if (paginated) {
+        if (isWordDue(saved, new Date())) reloadDue()
+        else due.removeWord(current.id)
+      }
       // The graded card leaves the due set once the persisted words arrive, so
       // the index keeps pointing at the next card.
       setRevealed(false)
@@ -184,11 +215,12 @@ export function ReviewPage({
       }
       setUndoIds((ids) => ids.slice(0, -1))
       setResults((r) => r.slice(0, -1))
-      setIndex((i) => Math.max(0, i - 1))
+      if (!paginated) setIndex((i) => Math.max(0, i - 1))
       setRevealed(false)
       setAnswer('')
       setChecked(null)
       cardShownAtRef.current = Date.now()
+      if (paginated) reloadDue()
     } catch (undoError) {
       console.error('[Vocabuild] Review could not be undone.', undoError)
       setError('Could not undo the last review.')
@@ -243,6 +275,7 @@ export function ReviewPage({
     setChecked(null);
     setAnswer('');
     setError(null);
+    if (paginated) reloadDue();
 
     cardShownAtRef.current = Date.now();
   }
@@ -276,6 +309,18 @@ export function ReviewPage({
     );
   })()
 
+  if (words === undefined && due.error) {
+    return (
+      <div>
+        <p role="alert">Could not load due cards.</p>
+        <Button onClick={reloadDue}>Retry</Button>
+      </div>
+    )
+  }
+  if (!current && !done) {
+    return <p role="status">Loading due cards…</p>
+  }
+
   return (
     <div>
       <PageHeader title="Review" description="FSRS local-first spaced repetition. Grades update stability and review history independently of the API cache.">
@@ -295,10 +340,10 @@ export function ReviewPage({
       </PageHeader>
 
       <div className="mb-4 flex items-center gap-3">
-        <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-secondary" role="progressbar" aria-valuemin={0} aria-valuemax={queue.length} aria-valuenow={Math.min(index, queue.length)} aria-label="Session progress">
-          <div className="h-full bg-primary transition-all" style={{ width: `${(Math.min(index, queue.length) / Math.max(queue.length, 1)) * 100}%` }} />
+        <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-secondary" role="progressbar" aria-valuemin={0} aria-valuemax={totalDue} aria-valuenow={Math.min(index, totalDue)} aria-label="Session progress">
+          <div className="h-full bg-primary transition-all" style={{ width: `${(Math.min(index, totalDue) / Math.max(totalDue, 1)) * 100}%` }} />
         </div>
-        <span className="font-mono text-xs text-muted-foreground">{Math.min(index, queue.length)}/{queue.length}</span>
+        <span className="font-mono text-xs text-muted-foreground">{Math.min(index, totalDue)}/{totalDue}</span>
         {undoIds.length > 0 && (
           <Button variant="ghost" size="sm" onClick={() => void undoLast()} disabled={pending}>
             <Undo2 className="size-4" aria-hidden="true" />
@@ -318,7 +363,7 @@ export function ReviewPage({
         </p>
       )}
 
-      {done ? (
+      {done || !current ? (
         <Panel title="Session complete">
           <p className="mb-4 text-sm leading-relaxed text-muted-foreground">
             {results.length > 0

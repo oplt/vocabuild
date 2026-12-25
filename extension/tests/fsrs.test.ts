@@ -279,7 +279,7 @@ describe('FSRS presentation and lookup conversion', () => {
             source: 'Test lookup',
             tags: ['en'],
         });
-        expect(word.id).toBe(`w_${NOW.getTime()}_nice_day`);
+        expect(word.id).toMatch(/^w_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
         expect(word.identityKey).toBe(buildLookupIdentityKey(result, 'nl'));
         expect(word.fsrs).toEqual(createNewWordCard(NOW));
     });
@@ -301,5 +301,31 @@ describe('FSRS presentation and lookup conversion', () => {
         });
         expect(word.definition).toBeUndefined();
         expect(word.exampleTranslation).toBeUndefined();
+    });
+
+    it('gives different ids to the same term saved in the same millisecond', () => {
+        const sameLanguageOtherSense = makeLookupResult({
+            language: 'EN',
+            sense_summary: 'a pleasant day',
+        });
+        const otherLanguage = makeLookupResult({
+            language: 'DE',
+            sense_summary: 'a pleasant day',
+        });
+        const otherSense = makeLookupResult({
+            language: 'EN',
+            sense_summary: 'the opposite of night',
+        });
+
+        const ids = [sameLanguageOtherSense, otherLanguage, otherSense].map(
+            (result) => lookupResultToWord(result, 'nl', 'Web lookup', NOW).id,
+        );
+
+        expect(new Set(ids).size).toBe(3);
+        for (const id of ids) {
+            expect(id).toMatch(
+                /^w_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+            );
+        }
     });
 });

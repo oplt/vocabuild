@@ -344,6 +344,25 @@ describe('history storage', () => {
         ]);
     });
 
+    it('backfills target language from serialized cache keys', async () => {
+        vi.spyOn(Date, 'now').mockReturnValue(1_000);
+        const cachedResult = makeLookupResult('cached');
+        localData['lookup:v2:["cached","sentence","nl","context|with|delimiters"]'] = {
+            data: cachedResult,
+            cachedAt: 900,
+            expiresAt: 2_000,
+        };
+
+        await expect(history.loadHistory()).resolves.toEqual([
+            {
+                word: 'cached',
+                targetLang: 'nl',
+                lookedUpAt: 900,
+                result: cachedResult,
+            },
+        ]);
+    });
+
     it('returns an empty list and warns when the initial storage read fails', async () => {
         const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
         localArea.get.mockRejectedValueOnce(new Error('storage read failed'));

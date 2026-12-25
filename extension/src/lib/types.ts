@@ -43,6 +43,8 @@ export interface WordEntry {
 /** Shape returned by `POST /lookup` on the FastAPI backend. */
 export interface LookupResult {
   word: string;
+  /** Optional canonical lemma / dictionary form when different from `word`. */
+  lemma?: string | null;
   language: string;
   meanings: Meaning[];
   examples: Example[];

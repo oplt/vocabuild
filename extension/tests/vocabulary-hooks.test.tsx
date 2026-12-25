@@ -6,12 +6,14 @@ import type {ReactNode} from 'react'
 import {SWRConfig} from 'swr'
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest'
 
+import {useDueVocabulary} from '../hooks/use-due-vocabulary'
 import {useVocabulary} from '../hooks/use-vocabulary'
 import {
     useVocabularyPage,
     type UseVocabularyPageParams,
 } from '../hooks/use-vocabulary-page'
 import {AppShell} from '../src/dashboard/app-shell'
+import {ReviewPage} from '../src/dashboard/pages/review'
 import {StoryPage} from '../src/dashboard/pages/story'
 import {
     getLocalDatabase,
@@ -243,6 +245,49 @@ describe('useVocabulary', () => {
     })
 })
 
+describe('useDueVocabulary', () => {
+    it('removes graded cards locally without invalidating the cursor', async () => {
+        await insertWords([
+            makeWord('a', {strength: 10, dueInDays: 0, createdAt: 100}),
+            makeWord('b', {strength: 20, dueInDays: 0, createdAt: 200}),
+            makeWord('c', {strength: 20, dueInDays: 0, createdAt: 300}),
+            makeWord('future', {strength: 0, dueInDays: 5, createdAt: 400}),
+        ])
+
+        const {result} = renderHook(
+            () => useDueVocabulary({pageSize: 2}),
+            {wrapper: createWrapper()},
+        )
+
+        await waitFor(() => {
+            expect(result.current.words.map((word) => word.id)).toEqual(['a', 'c'])
+            expect(result.current.total).toBe(3)
+            expect(result.current.nextCursor).toMatchObject({id: 'c'})
+        }, WAIT_OPTIONS)
+        const cursor = result.current.nextCursor
+
+        act(() => result.current.removeWord('a'))
+        expect(result.current.words.map((word) => word.id)).toEqual(['c'])
+        expect(result.current.total).toBe(2)
+        expect(result.current.nextCursor).toEqual(cursor)
+
+        act(() => result.current.removeWord('c'))
+        expect(result.current.words).toEqual([])
+        expect(result.current.total).toBe(1)
+        expect(result.current.hasMore).toBe(true)
+
+        // Simulate the two persisted reviews before fetching the next page.
+        await getLocalDatabase().words.bulkDelete(['a', 'c'])
+        await act(async () => {
+            await result.current.loadMore()
+        })
+        await waitFor(() => {
+            expect(result.current.words.map((word) => word.id)).toEqual(['b'])
+            expect(result.current.nextCursor).toBeUndefined()
+        }, WAIT_OPTIONS)
+    })
+})
+
 describe('vocabulary revision synchronization', () => {
     it('revalidates full and paginated queries after a remote tab revision', async () => {
         await insertWords([makeWord('initial', {createdAt: 100})])
@@ -289,6 +334,7 @@ describe('vocabulary revision synchronization', () => {
 describe('AppShell vocabulary error transition', () => {
     it('keeps hook order stable when an error appears and vocabulary loading is disabled', async () => {
         vi.spyOn(console, 'warn').mockImplementation(() => {})
+        window.history.replaceState({}, '', '/dashboard.html?page=reader')
         const Wrapper = createWrapper()
         render(
             <Wrapper>
@@ -298,7 +344,7 @@ describe('AppShell vocabulary error transition', () => {
 
         await screen.findByRole(
             'heading',
-            {name: 'Your learning overview'},
+            {name: 'Reader'},
             WAIT_OPTIONS,
         )
 
@@ -327,6 +373,46 @@ describe('AppShell vocabulary error transition', () => {
         const user = userEvent.setup()
         await user.click(screen.getByRole('button', {name: 'Vocabulary'}))
         await screen.findByRole('heading', {name: 'Vocabulary'}, WAIT_OPTIONS)
+    })
+})
+
+describe('ReviewPage paginated session', () => {
+    it('loads the next cursor page as graded cards leave the queue', async () => {
+        await insertWords([
+            makeWord('a', {strength: 10, dueInDays: 0, createdAt: 100}),
+            makeWord('b', {strength: 20, dueInDays: 0, createdAt: 200}),
+            makeWord('c', {strength: 20, dueInDays: 0, createdAt: 300}),
+        ])
+        const now = Date.now()
+        const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(now)
+        const apply = vi.fn(async (update: {previousWord: Word; word: Word}) => {
+            await getLocalDatabase().words.delete(update.previousWord.id)
+            return update.word
+        })
+        const user = userEvent.setup()
+        render(
+            <ReviewPage
+                duePageSize={2}
+                onApplyReview={apply}
+                onUndoReview={vi.fn()}
+            />,
+        )
+
+        await screen.findByText('a', {}, WAIT_OPTIONS)
+        await user.click(screen.getByRole('button', {name: 'Show answer'}))
+        await user.click(screen.getByRole('button', {name: /^Good/}))
+        await screen.findByText('c', {}, WAIT_OPTIONS)
+
+        nowSpy.mockReturnValue(now + 1000)
+        await user.click(screen.getByRole('button', {name: 'Show answer'}))
+        await user.click(screen.getByRole('button', {name: /^Good/}))
+        await screen.findByText('b', {}, WAIT_OPTIONS)
+
+        nowSpy.mockReturnValue(now + 2000)
+        await user.click(screen.getByRole('button', {name: 'Show answer'}))
+        await user.click(screen.getByRole('button', {name: /^Good/}))
+        await screen.findByText('Session complete', {}, WAIT_OPTIONS)
+        expect(apply).toHaveBeenCalledTimes(3)
     })
 })
 

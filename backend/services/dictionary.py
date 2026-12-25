@@ -8,17 +8,22 @@ import os
 import re
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import Any
+from typing import Any, get_args
 from urllib.parse import quote
 
 import httpx
 
 try:  # Package import (``uvicorn backend.main:app``) and script import both work.
-    from ..models import Meaning
+    from ..models import Meaning, TargetLang
 except ImportError:  # pragma: no cover - exercised by ``uvicorn main:app``
-    from models import Meaning
+    from models import Meaning, TargetLang  # type: ignore[no-redef]
 
 logger = logging.getLogger(__name__)
+
+# Wiktionary sections are only used for languages the backend can name. Other
+# detected source languages get no dictionary meanings instead of unrelated
+# definitions from a different language.
+SUPPORTED_SOURCE_LANGUAGES: frozenset[str] = frozenset(get_args(TargetLang))
 
 WIKTIONARY_DEFINITION_URL = "https://en.wiktionary.org/api/rest_v1/page/definition/{word}"
 DEFAULT_USER_AGENT = "Vocabuild/1.0 (Multilingual vocabulary browser extension; local development)"
@@ -102,75 +107,100 @@ def _extract_lemma(definitions: list[str]) -> str | None:
     return None
 
 
-def _parse_wiktionary_payload(payload: Any) -> list[_WiktionaryEntry]:
+def _parse_wiktionary_payload(payload: Any) -> dict[str, tuple[_WiktionaryEntry, ...]]:
+    """Group the Wiktionary definitions by their language section."""
     if not isinstance(payload, dict):
-        return []
-    raw_entries = payload.get("nl")
-    if not isinstance(raw_entries, list):
-        return []
+        return {}
 
-    entries: list[_WiktionaryEntry] = []
-    for raw_entry in raw_entries:
-        if not isinstance(raw_entry, dict):
+    sections: dict[str, tuple[_WiktionaryEntry, ...]] = {}
+    for language, raw_entries in payload.items():
+        if not isinstance(language, str) or not isinstance(raw_entries, list):
             continue
 
-        part_of_speech = raw_entry.get("partOfSpeech")
-        pos = _shorten_pos(part_of_speech if isinstance(part_of_speech, str) else "unknown")
-
-        raw_definitions = raw_entry.get("definitions")
-        if not isinstance(raw_definitions, list):
-            continue
-
-        definitions: list[str] = []
-        for raw_definition in raw_definitions:
-            if not isinstance(raw_definition, dict):
+        entries: list[_WiktionaryEntry] = []
+        for raw_entry in raw_entries:
+            if not isinstance(raw_entry, dict):
                 continue
-            definition = raw_definition.get("definition")
-            if not isinstance(definition, str):
+
+            part_of_speech = raw_entry.get("partOfSpeech")
+            pos = _shorten_pos(part_of_speech if isinstance(part_of_speech, str) else "unknown")
+
+            raw_definitions = raw_entry.get("definitions")
+            if not isinstance(raw_definitions, list):
                 continue
-            cleaned = _clean_definition(definition)
-            if cleaned:
-                definitions.append(cleaned)
 
-        if definitions:
-            entries.append(_WiktionaryEntry(part_of_speech=pos, definitions=definitions))
+            definitions: list[str] = []
+            for raw_definition in raw_definitions:
+                if not isinstance(raw_definition, dict):
+                    continue
+                definition = raw_definition.get("definition")
+                if not isinstance(definition, str):
+                    continue
+                cleaned = _clean_definition(definition)
+                if cleaned:
+                    definitions.append(cleaned)
 
-    return entries
+            if definitions:
+                entries.append(_WiktionaryEntry(part_of_speech=pos, definitions=definitions))
+
+        if entries:
+            sections[language.casefold()] = tuple(entries)
+
+    return sections
 
 
 @lru_cache(maxsize=2048)
-def _fetch_wiktionary_entries(word: str) -> tuple[_WiktionaryEntry, ...]:
-    """Fetch one title. Failures raise, so they are never cached."""
-    url = WIKTIONARY_DEFINITION_URL.format(word=quote(word, safe=""))
+def _fetch_wiktionary_sections(title: str) -> dict[str, tuple[_WiktionaryEntry, ...]]:
+    """Fetch one title and return its definitions per language section.
+
+    The result is language independent, so the detected source language can be
+    applied after the (parallel) fetch. Failures raise, so they are not cached.
+    """
+    url = WIKTIONARY_DEFINITION_URL.format(word=quote(title, safe=""))
     headers = {"User-Agent": _user_agent(), "Accept": "application/json"}
     try:
         response = _http.get(url, headers=headers)
         if response.status_code == 404:
-            return ()
+            return {}
         if response.status_code >= 400:
             raise DictionaryUnavailable(f"Wiktionary HTTP {response.status_code}")
-        return tuple(_parse_wiktionary_payload(response.json()))
+        return _parse_wiktionary_payload(response.json())
     except (httpx.HTTPError, ValueError) as exc:
         raise DictionaryUnavailable(f"Wiktionary request failed: {exc}") from exc
 
 
-def _get_entries(word: str) -> tuple[_WiktionaryEntry, ...]:
+def _candidate_titles(word: str) -> list[str]:
     key = word.strip().replace("\u2019", "'")
     if not key:
-        return ()
-    titles = [key]
+        return []
     if key != key.lower():
         # A sentence-initial "Ben" is far more often "ben" than the name.
-        titles = [key.lower(), key] if key.istitle() else [key, key.lower()]
-    for title in titles:
-        entries = _fetch_wiktionary_entries(title)
+        return [key.lower(), key] if key.istitle() else [key, key.lower()]
+    return [key]
+
+
+def _get_entries(word: str, language: str) -> tuple[_WiktionaryEntry, ...]:
+    for title in _candidate_titles(word):
+        entries = _fetch_wiktionary_sections(title).get(language, ())
         if entries:
             return entries
     return ()
 
 
+def prefetch(word: str) -> None:
+    """Fetch and cache Wiktionary titles so the language filter needs no IO.
+
+    Called in the background while Groq detects the source language. Raises
+    ``DictionaryUnavailable`` on a temporary failure.
+    """
+    for title in _candidate_titles(word):
+        if _fetch_wiktionary_sections(title):
+            return
+
+
 def _resolve_wiktionary_meanings(
     entries: tuple[_WiktionaryEntry, ...],
+    language: str,
 ) -> list[Meaning]:
     meanings: list[Meaning] = []
     seen: set[str] = set()
@@ -182,7 +212,7 @@ def _resolve_wiktionary_meanings(
         lemma = _extract_lemma(definitions)
         if lemma:
             try:
-                lemma_entries = _get_entries(lemma)
+                lemma_entries = _get_entries(lemma, language)
             except DictionaryUnavailable:
                 lemma_entries = ()
             matching = [c for c in lemma_entries if c.part_of_speech == entry.part_of_speech]
@@ -208,14 +238,17 @@ def _resolve_wiktionary_meanings(
     return meanings
 
 
-def lookup_word(word: str) -> list[Meaning]:
-    """Return up to six meanings for a word.
+def lookup_word(word: str, language: str) -> list[Meaning]:
+    """Return up to six meanings for a word in its detected source language.
 
-    An empty list means there is no entry. ``DictionaryUnavailable`` means the
+    ``language`` is the ISO 639-1 code reported by the model; it is never
+    guessed from the spelling. An empty list means there is no entry, or the
+    source language is not supported. ``DictionaryUnavailable`` means the
     lookup failed temporarily and the result should not be cached.
     """
     query = word.strip()
-    if not query:
+    code = language.strip().casefold()
+    if not query or code not in SUPPORTED_SOURCE_LANGUAGES:
         return []
 
-    return _resolve_wiktionary_meanings(_get_entries(query))
+    return _resolve_wiktionary_meanings(_get_entries(query, code), code)

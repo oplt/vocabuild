@@ -1,33 +1,35 @@
-import type { DailyReviewStats } from '@/lib/review-history'
+import type { DailyReviewStats, ReviewHistorySummary } from '@/lib/review-history'
 import type { ExerciseAttemptEntry, FSRSReviewLogEntry } from '@/lib/fsrs'
-import { computeAnalytics, DEFAULT_DAILY_GOAL } from '@/lib/stats'
+import { computeAnalytics, computeAnalyticsFromAggregate, DEFAULT_DAILY_GOAL } from '@/lib/stats'
 import type { Word } from '@/lib/vocab-data'
+import type { WordAggregate } from '@/lib/word-aggregate'
 import { BarChart, LineChart } from '../charts'
 import { MasteryBar, PageHeader, Panel, Stat } from '../primitives'
 
 export function AnalyticsPage({
-  words,
+  words = [],
+  aggregate,
   reviewLogs = [],
   exerciseAttempts = [],
   dailyGoal = DEFAULT_DAILY_GOAL,
   dailyStats = [],
+  reviewSummary,
 }: {
-  words: Word[]
+  words?: Word[]
+  aggregate?: WordAggregate
   reviewLogs?: FSRSReviewLogEntry[]
   exerciseAttempts?: ExerciseAttemptEntry[]
   dailyGoal?: number
   dailyStats?: DailyReviewStats[]
+  reviewSummary?: ReviewHistorySummary
 }) {
-  const analytics = computeAnalytics(words, reviewLogs, exerciseAttempts, dailyGoal, new Date(), dailyStats)
+  const analytics = aggregate
+    ? computeAnalyticsFromAggregate(aggregate, reviewLogs, exerciseAttempts, dailyGoal, new Date(), dailyStats, reviewSummary)
+    : computeAnalytics(words, reviewLogs, exerciseAttempts, dailyGoal, new Date(), dailyStats, reviewSummary)
   const { learning, dueForecast, peakDay, peakDueCount, retention30d, retentionByInterval, exerciseAccuracyOverall, exerciseAccuracyByType, weakVocabulary, efficiency } =
     analytics
 
-  const sources = Object.entries(
-    words.reduce<Record<string, number>>(
-      (acc, w) => ({ ...acc, [w.source]: (acc[w.source] ?? 0) + 1 }),
-      {},
-    ),
-  ).sort((a, b) => b[1] - a[1])
+  const sources = (analytics.sources ?? []).map(({source, count}) => [source, count] as [string, number])
 
   return (
     <div className="flex flex-col gap-4">

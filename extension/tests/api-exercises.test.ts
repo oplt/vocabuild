@@ -143,6 +143,46 @@ describe('API client', () => {
                 expect(isValidBackendUrl(raw)).toBe(false);
             },
         );
+
+        it.each([
+            // Invalid hostnames and malformed input are returned unchanged before.
+            ['http://', ''],
+            ['https://exa mple.test', ''],
+            ['http://example.test:99999', ''],
+            ['not a url', ''],
+            // Unsupported schemes and embedded credentials are rejected.
+            ['ftp://example.test', ''],
+            ['https://user:secret@example.test', ''],
+            ['http://user@example.test/api', ''],
+        ])('rejects %s instead of returning it unchanged', (raw, expected) => {
+            expect(normalizeBaseUrl(raw)).toBe(expected);
+        });
+
+        it.each([
+            ['localhost:8000', 'http://localhost:8000'],
+            ['  http://localhost:8000/  ', 'http://localhost:8000'],
+            ['http://[::1]:8000', 'http://[::1]:8000'],
+            ['[::1]:8000', 'http://[::1]:8000'],
+            ['https://example.test/api/v1', 'https://example.test/api/v1'],
+        ])('normalizes %s to %s', (raw, expected) => {
+            expect(normalizeBaseUrl(raw)).toBe(expected);
+            expect(isValidBackendUrl(raw)).toBe(true);
+        });
+
+        it('rejects an invalid saved URL with a clear error and makes no request', async () => {
+            const lookup = await lookupWord('https://user:secret@example.test', lookupRequest);
+            const health = await checkHealth('ftp://example.test');
+
+            expect(lookup).toEqual({
+                ok: false,
+                error: {
+                    code: 'invalid_request',
+                    message: 'Invalid backend URL. Check settings.',
+                },
+            });
+            expect(health).toEqual(lookup);
+            expect(fetchMock).not.toHaveBeenCalled();
+        });
     });
 
     it('posts a lookup to the normalized endpoint and returns a validated result', async () => {
@@ -299,6 +339,24 @@ describe('API client', () => {
 
     it('exposes the runtime lookup guard for valid and invalid shapes', () => {
         expect(isLookupResult(lookupResult)).toBe(true);
+        expect(
+            isLookupResult({
+                ...lookupResult,
+                examples: [{ sentence: 'Bonjour', translation: 'Hello' }],
+            })
+        ).toBe(true);
+        expect(
+            isLookupResult({
+                ...lookupResult,
+                examples: [{ sentence: 'Bonjour', translation: 'Hello', label: 123 }],
+            })
+        ).toBe(false);
+        expect(
+            isLookupResult({
+                ...lookupResult,
+                examples: [{ sentence: 'Bonjour', translation: 'Hello', label: { text: 'formal' } }],
+            })
+        ).toBe(false);
         expect(isLookupResult({ ...lookupResult, examples: [] })).toBe(false);
         expect(isLookupResult(null)).toBe(false);
     });

@@ -2,9 +2,11 @@ import Dexie from 'dexie';
 
 import {extensionStorage} from './extension-storage';
 import {REVIEW_LOGS_STORAGE_KEY, type FSRSReviewLogEntry} from './fsrs';
+import {computeReviewStreak} from './review-stats';
+import {streamStringKeyChunks} from './streaming';
+import {getLocalDateKey} from './story-generator';
 import {
     addDailyReview,
-    emptyDailyStats,
     getLocalDatabase,
     hasIndexedDb,
     LEGACY_HISTORY_DB_NAME,
@@ -30,6 +32,12 @@ export interface ReviewHistoryTotals {
     reviews: number;
     days: number;
     byRating: Record<'again' | 'hard' | 'good' | 'easy', number>;
+}
+
+export interface ReviewHistorySummary {
+    totals: ReviewHistoryTotals;
+    reviewedToday: number;
+    streakDays: number;
 }
 
 export function isReviewHistoryAvailable(): boolean {
@@ -100,14 +108,30 @@ async function migrateLegacyHistoryDatabase(): Promise<void> {
                 }
             }
 
+            const skippedByDay = new Map<string, DailyReviewStats>();
             if (validReviews.length > 0) {
                 const ids = validReviews.map((r) => r.id);
                 const existing = await db.reviews.bulkGet(ids);
-                const toPut = validReviews.filter((_, i) => existing[i] === undefined);
+                const toPut: ReviewRow[] = [];
+                for (let i = 0; i < validReviews.length; i += 1) {
+                    const row = validReviews[i];
+                    if (!row) continue;
+                    if (existing[i] === undefined) {
+                        toPut.push(row);
+                    } else if (typeof row.day === 'string' && row.day) {
+                        const skipped = skippedByDay.get(row.day) ?? normalizeDaily(null, row.day);
+                        skipped.reviews += 1;
+                        if (row.rating === 'again' || row.rating === 'hard' || row.rating === 'good' || row.rating === 'easy') {
+                            skipped[row.rating] += 1;
+                        }
+                        skippedByDay.set(row.day, skipped);
+                    }
+                }
                 if (toPut.length > 0) await db.reviews.bulkPut(toPut);
             }
 
-            // Daily aggregates: merge all legacy days into a map, then bulkPut.
+            // Daily aggregates: merge all legacy days into a map, subtracting any
+            // overlapping review IDs that were already present in db.reviews.
             const dailyByDay = new Map<string, DailyReviewStats>();
             for (const raw of dailyRows) {
                 const legacyDay = raw as Partial<DailyReviewStats> | null;
@@ -115,14 +139,14 @@ async function migrateLegacyHistoryDatabase(): Promise<void> {
 
                 const day = legacyDay.day;
                 const current = dailyByDay.get(day)
-                    ?? normalizeDaily(await db.daily.get(day), day)
-                    ?? emptyDailyStats(day);
+                    ?? normalizeDaily(await db.daily.get(day), day);
+                const skipped = skippedByDay.get(day);
 
-                current.reviews += readCount(legacyDay.reviews);
-                current.again += readCount(legacyDay.again);
-                current.hard += readCount(legacyDay.hard);
-                current.good += readCount(legacyDay.good);
-                current.easy += readCount(legacyDay.easy);
+                current.reviews += Math.max(0, readCount(legacyDay.reviews) - (skipped?.reviews ?? 0));
+                current.again += Math.max(0, readCount(legacyDay.again) - (skipped?.again ?? 0));
+                current.hard += Math.max(0, readCount(legacyDay.hard) - (skipped?.hard ?? 0));
+                current.good += Math.max(0, readCount(legacyDay.good) - (skipped?.good ?? 0));
+                current.easy += Math.max(0, readCount(legacyDay.easy) - (skipped?.easy ?? 0));
                 dailyByDay.set(day, current);
             }
 
@@ -183,33 +207,72 @@ export async function getDailyReviewStats(
     }
 }
 
+interface ReviewHistoryCollection {
+    totals: ReviewHistoryTotals;
+    activeDays: Set<string>;
+    reviewedToday: number;
+}
+
+function emptyReviewHistoryCollection(): ReviewHistoryCollection {
+    return {
+        totals: {
+            reviews: 0,
+            days: 0,
+            byRating: {again: 0, hard: 0, good: 0, easy: 0},
+        },
+        activeDays: new Set<string>(),
+        reviewedToday: 0,
+    };
+}
+
+async function collectReviewHistory(
+    todayKey?: string,
+    includeActiveDays = false,
+    strict = false,
+): Promise<ReviewHistoryCollection> {
+    const collection = emptyReviewHistoryCollection();
+    if (!isReviewHistoryAvailable()) return collection;
+
+    try {
+        await ensureReviewHistoryReady();
+        await streamStringKeyChunks(getLocalDatabase().daily, 'day', (rows) => {
+            for (const day of rows) {
+                const normalized = normalizeDaily(day, day.day);
+                mergeIntoTotals(collection.totals, normalized);
+                if (includeActiveDays && normalized.reviews > 0) {
+                    collection.activeDays.add(normalized.day);
+                }
+                if (todayKey !== undefined && normalized.day === todayKey) {
+                    collection.reviewedToday = normalized.reviews;
+                }
+            }
+        });
+    } catch (error) {
+        if (strict) throw error;
+        console.warn('[Vocabuild] Could not read review history totals.', error);
+    }
+    return collection;
+}
+
 /**
  * Lifetime totals derived from the daily aggregates.
  * Streams rows with a cursor to avoid materializing the whole table.
  */
 export async function getReviewHistoryTotals(): Promise<ReviewHistoryTotals> {
-    const totals: ReviewHistoryTotals = {
-        reviews: 0,
-        days: 0,
-        byRating: {again: 0, hard: 0, good: 0, easy: 0},
+    const collection = await collectReviewHistory();
+    return collection.totals;
+}
+
+/** Lifetime totals plus the today/streak values needed by dashboard stats. */
+export async function getReviewHistorySummary(
+    now = new Date(),
+): Promise<ReviewHistorySummary> {
+    const collection = await collectReviewHistory(getLocalDateKey(now), true, true);
+    return {
+        totals: collection.totals,
+        reviewedToday: collection.reviewedToday,
+        streakDays: computeReviewStreak(collection.activeDays, now),
     };
-
-    if (!isReviewHistoryAvailable()) return totals;
-
-    try {
-        await ensureReviewHistoryReady();
-
-        await getLocalDatabase()
-            .daily.orderBy('day')
-            .each((day) => {
-                mergeIntoTotals(totals, normalizeDaily(day, day.day));
-            });
-
-        return totals;
-    } catch (error) {
-        console.warn('[Vocabuild] Could not read review history totals.', error);
-        return totals;
-    }
 }
 
 /**
@@ -252,8 +315,7 @@ export async function backfillReviewHistory(logs: FSRSReviewLogEntry[]): Promise
             const byDay = new Map<string, DailyReviewStats>();
             for (const record of fresh) {
                 const current = byDay.get(record.day)
-                    ?? normalizeDaily(await db.daily.get(record.day), record.day)
-                    ?? emptyDailyStats(record.day);
+                    ?? normalizeDaily(await db.daily.get(record.day), record.day);
                 addDailyReview(current, record.rating);
                 byDay.set(record.day, current);
             }

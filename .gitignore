@@ -41,3 +41,7 @@ Thumbs.db
 *~
 .vercel
 .aider*
+extension/coverage/
+extension/reports/
+extension/playwright-report/
+extension/test-results/
