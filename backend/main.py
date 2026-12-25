@@ -58,13 +58,14 @@ _dictionary_pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="diction
 _dictionary_slots = threading.BoundedSemaphore(16)
 
 
-def _submit_dictionary(word: str):
+def _submit_dictionary(word: str, language: str | None = None):
     if not _dictionary_slots.acquire(blocking=False):
         return None
-    # The Wiktionary page is fetched without knowing the language yet; the
-    # definitions are filtered once Groq reports the detected source language.
     try:
-        future = _dictionary_pool.submit(dictionary.prefetch, word)
+        if language is None:
+            future = _dictionary_pool.submit(dictionary.prefetch, word)
+        else:
+            future = _dictionary_pool.submit(dictionary.lookup_word, word, language)
     except BaseException:
         _dictionary_slots.release()
         raise
@@ -198,12 +199,18 @@ def lookup(request: LookupRequest) -> LookupResponse:
     # 3) Collect the best-effort dictionary data for the detected language.
     dictionary_ok = True
     try:
-        if dictionary_future is None:
-            raise RuntimeError("Dictionary queue is full")
         remaining = DICTIONARY_BUDGET_SECONDS - (time.perf_counter() - started_at)
-        dictionary_future.result(timeout=max(0.0, remaining))
-        # The background fetch warmed the cache, so this only filters sections.
-        meanings = dictionary.lookup_word(request.word, generated.source_language)
+        if remaining <= 0:
+            raise TimeoutError('Dictionary budget exhausted')
+        if dictionary_future is not None:
+            dictionary_future.result(timeout=remaining)
+        remaining = DICTIONARY_BUDGET_SECONDS - (time.perf_counter() - started_at)
+        if remaining <= 0:
+            raise TimeoutError('Dictionary budget exhausted')
+        dictionary_future = _submit_dictionary(request.word, generated.source_language)
+        if dictionary_future is None:
+            raise RuntimeError('Dictionary queue is full')
+        meanings = dictionary_future.result(timeout=remaining)
     except Exception as error:  # noqa: BLE001 - keep the endpoint available
         if dictionary_future is not None:
             dictionary_future.cancel()

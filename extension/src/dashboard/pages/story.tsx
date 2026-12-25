@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { CheckCircle2, RefreshCw, Sparkles, Volume2, XCircle } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { useExtensionStorage } from '@/hooks/use-extension-storage'
@@ -34,10 +34,25 @@ function speakText(text: string, lang?: string) {
   }
 }
 
-function normalizeStories(value: unknown): Record<string, GeneratedStory> {
-  return value && typeof value === 'object' && !Array.isArray(value)
-    ? (value as Record<string, GeneratedStory>)
-    : {}
+const STORY_RETENTION_MS = 30 * 24 * 60 * 60 * 1000
+
+function normalizeStories(value: unknown, now = new Date()): Record<string, GeneratedStory> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
+  const cutoff = now.getTime() - STORY_RETENTION_MS
+  const normalized: Record<string, GeneratedStory> = {}
+  for (const [key, story] of Object.entries(
+    value as Record<string, GeneratedStory | null | undefined>,
+  )) {
+    if (!story || typeof story !== 'object') continue
+    const generatedAt = typeof story.generatedAt === 'string'
+      ? Date.parse(story.generatedAt)
+      : Number.NaN
+    // Preserve malformed timestamps rather than deleting data. Legacy
+    // date-only keys are not migrated or reused by this composite-key view.
+    if (Number.isFinite(generatedAt) && generatedAt < cutoff) continue
+    normalized[key] = story
+  }
+  return normalized
 }
 
 export function StoryPage({
@@ -66,10 +81,20 @@ export function StoryPage({
   const [answers, setAnswers] = useState<Record<string, number>>({})
   const [submitted, setSubmitted] = useState(false)
 
-  const story = stories[todayKey]
+  const storyKey = `${todayKey}:${targetLanguage}:${level}`
+  const story = stories[storyKey]
+  const storyIdentity = story?.id ?? storyKey
   const duePool = selectDueVocabulary(words, 15, 30, targetLanguage)
 
+  useEffect(() => {
+    setAnswers({})
+    setSubmitted(false)
+    setSelectedWord(null)
+    exerciseStartRef.current = Date.now()
+  }, [storyIdentity])
+
   const handleGenerate = async () => {
+    if (generating || storiesLoading || duePool.length === 0) return
     setGenerating(true)
     setError(null)
     setAnswers({})
@@ -79,8 +104,10 @@ export function StoryPage({
       const next = await generateDailyStory(words, {
         targetLanguage,
         preferredLevel: level,
+        allowOfflineFallback: false,
       })
-      await setStories((prev) => ({ ...normalizeStories(prev), [todayKey]: next }))
+      await setStories((prev) => ({ ...normalizeStories(prev), [storyKey]: next }))
+      exerciseStartRef.current = Date.now()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not generate daily story.')
     } finally {
@@ -108,7 +135,7 @@ export function StoryPage({
         title="Daily Story"
         description="A personalized graded story weaving 15–30 due words into context with comprehension and grammar exercises."
       >
-        <Button onClick={() => void handleGenerate()} disabled={generating || words.length === 0}>
+        <Button onClick={() => void handleGenerate()} disabled={generating || storiesLoading || duePool.length === 0}>
           {story ? <RefreshCw className={cn('size-4', generating && 'animate-spin')} aria-hidden="true" /> : <Sparkles className="size-4" aria-hidden="true" />}
           {generating ? 'Generating…' : story ? 'Regenerate story' : 'Generate daily story'}
         </Button>
@@ -133,7 +160,7 @@ export function StoryPage({
               </span>
             ))}
           </div>
-          <Button onClick={() => void handleGenerate()} disabled={generating || words.length === 0}>
+          <Button onClick={() => void handleGenerate()} disabled={generating || storiesLoading || duePool.length === 0}>
             <Sparkles className="size-4" aria-hidden="true" />
             {generating ? 'Generating…' : 'Generate daily story'}
           </Button>

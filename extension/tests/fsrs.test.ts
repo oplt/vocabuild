@@ -199,7 +199,7 @@ describe('FSRS presentation and lookup conversion', () => {
             }).updatedWord.fsrs?.scheduled_days,
         ).toBe(capped.good.days);
 
-        const random = vi.spyOn(Math, 'random').mockReturnValue(0.5);
+        const random = vi.spyOn(Math, 'random').mockReturnValue(0.25);
         try {
             const withoutFuzz = previewSchedule(word, NOW, {enableFuzz: false});
             const withFuzz = previewSchedule(word, NOW, {enableFuzz: true});
@@ -226,7 +226,15 @@ describe('FSRS presentation and lookup conversion', () => {
                 lemma: '  Nice   Day ',
                 sense: ' pleasant   day ',
             }),
-        ).toBe('en|nl|nice day|pleasant day');
+        ).toBe(
+            JSON.stringify([
+                'v2',
+                'en',
+                'nl',
+                'Nice Day',
+                'pleasant day',
+            ]),
+        );
 
         const result = makeLookupResult({
             sense_summary: '  contextual sense  ',
@@ -243,7 +251,15 @@ describe('FSRS presentation and lookup conversion', () => {
                 synonyms: [],
             },
         });
-        expect(buildLookupIdentityKey(result, 'nl')).toBe('en|nl|nice day|contextual sense');
+        expect(buildLookupIdentityKey(result, 'nl')).toBe(
+            JSON.stringify([
+                'v2',
+                'en',
+                'nl',
+                'Nice Day',
+                'contextual sense',
+            ]),
+        );
     });
 
     it('converts a lookup result into a complete local word without another request', () => {
@@ -270,7 +286,7 @@ describe('FSRS presentation and lookup conversion', () => {
             translation: 'nice day',
             definition: 'entry definition',
             sense: 'contextual sense',
-            partOfSpeech: 'noun',
+            partOfSpeech: 'proper noun',
             example: 'Have a nice day.',
             exampleTranslation: 'Fijne dag.',
             language: 'EN',

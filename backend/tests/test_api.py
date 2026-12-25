@@ -10,13 +10,16 @@ parser and the source-language filter are exercised.
 
 from __future__ import annotations
 
+import json
+from concurrent.futures import Future
+from types import SimpleNamespace
 from urllib.parse import unquote
 
 import pytest
 from fastapi.testclient import TestClient
 
 import main
-from models import DEFAULT_EXAMPLE_LABELS, Example, GroqSenseResponse, WordEntry
+from models import DEFAULT_EXAMPLE_LABELS, Example, GroqSenseResponse, Meaning, WordEntry
 from services import dictionary, groq_service
 from services.groq_service import GroqServiceError
 
@@ -81,9 +84,11 @@ def client(wiktionary: FakeWiktionary) -> TestClient:
 def _generated(
     source_language: str = "nl",
     labels: tuple[str, ...] = DEFAULT_EXAMPLE_LABELS,
+    lemma: str | None = None,
 ) -> GroqSenseResponse:
     return GroqSenseResponse(
         source_language=source_language,
+        lemma=lemma,
         sense_summary="Convivial, pleasant atmosphere.",
         part_of_speech="adjective",
         entry=WordEntry(
@@ -350,3 +355,93 @@ def test_lookup_returns_no_meanings_for_an_unsupported_source_language(
     assert response.json()["language"] == "ja"
     # No unrelated definition from another language is returned.
     assert response.json()["meanings"] == []
+
+
+def test_lookup_submits_language_specific_dictionary_to_pool(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    mock_groq(monkeypatch, _generated("de"))
+    pool_calls: list[tuple[object, tuple[object, ...]]] = []
+    lookup_calls: list[tuple[str, str, bool]] = []
+    in_pool = False
+
+    def fake_prefetch(word: str) -> None:
+        return None
+
+    def fake_lookup(word: str, language: str) -> list[Meaning]:
+        lookup_calls.append((word, language, in_pool))
+        return [
+            Meaning(
+                part_of_speech="noun",
+                definition="Poison.",
+                source="wiktionary",
+            )
+        ]
+
+    class InlinePool:
+        def submit(self, fn, *args):
+            nonlocal in_pool
+            pool_calls.append((fn, args))
+            previous = in_pool
+            in_pool = True
+            try:
+                result = fn(*args)
+            except Exception as error:
+                future: Future = Future()
+                future.set_exception(error)
+                return future
+            finally:
+                in_pool = previous
+            future = Future()
+            future.set_result(result)
+            return future
+
+    monkeypatch.setattr(main, "_dictionary_pool", InlinePool())
+    monkeypatch.setattr(dictionary, "prefetch", fake_prefetch)
+    monkeypatch.setattr(dictionary, "lookup_word", fake_lookup)
+
+    response = client.post("/lookup", json=_lookup_payload("gift"))
+
+    assert response.status_code == 200
+    assert lookup_calls == [("gift", "de", True)]
+    assert [call[0] for call in pool_calls] == [fake_prefetch, fake_lookup]
+
+
+def test_lookup_preserves_lemma_through_validation(
+    client: TestClient,
+    wiktionary: FakeWiktionary,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    generated = _generated("nl", lemma="gezellig")
+    content = json.dumps(generated.model_dump(mode="json"))
+    requests: list[dict[str, object]] = []
+
+    def create(**kwargs):
+        requests.append(kwargs)
+        return SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(content=content),
+                )
+            ],
+            usage=None,
+        )
+
+    fake_client = SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=create))
+    )
+    monkeypatch.setattr(groq_service, "_build_client", lambda: fake_client)
+    monkeypatch.setattr(
+        groq_service, "get_model_name", lambda: "openai/gpt-oss-120b"
+    )
+    wiktionary.pages["gezellig"] = {
+        "nl": section(("adjective", "Pleasant and sociable."))
+    }
+
+    response = client.post("/lookup", json=_lookup_payload())
+
+    assert response.status_code == 200
+    assert response.json()["lemma"] == "gezellig"
+    schema = requests[0]["response_format"]["json_schema"]["schema"]
+    assert schema["properties"]["lemma"] == {"type": "string"}

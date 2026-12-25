@@ -72,6 +72,20 @@ def test_prompt_and_schema_ask_for_the_source_language():
     assert "source_language" in schema["required"]
 
 
+def test_prompt_and_schema_ask_for_canonical_lemma():
+    prompt = groq_service._build_system_prompt("en")
+
+    assert "canonical lemma or complete lexical unit" in prompt
+    assert "use the selected word if no different lemma exists" in prompt
+    assert prompt.count('"lemma"') >= 2
+
+    schema = groq_service._request_options("openai/gpt-oss-120b")["response_format"][
+        "json_schema"
+    ]["schema"]
+    assert schema["properties"]["lemma"] == {"type": "string"}
+    assert "lemma" in schema["required"]
+
+
 def test_corrective_prompt_keeps_the_source_language_instruction():
     prompt = groq_service._build_corrective_prompt("examples: too short")
 

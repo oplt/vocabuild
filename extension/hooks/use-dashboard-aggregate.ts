@@ -13,7 +13,7 @@ import {collectExerciseMisses} from '@/lib/word-aggregate';
 import type {WordAggregate} from '@/lib/word-aggregate';
 import {getVocabularyAggregate} from '@/lib/vocab-storage';
 
-export type AggregateDashboardPage = 'overview' | 'analytics';
+type AggregateDashboardPage = 'overview' | 'analytics';
 
 interface DashboardAggregateOptions {
     page: AggregateDashboardPage;

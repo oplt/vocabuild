@@ -56,7 +56,7 @@ export function ReaderPage({ words, onAdd }: { words: Word[]; onAdd: (w: Word) =
   return (
     <div>
       <PageHeader title="Reader" description="Sample articles only — no articles are imported yet. Saved words are underlined. Select any word to look it up or add it to your collection.">
-        <Button variant="secondary" size="sm">
+        <Button variant="secondary" size="sm" disabled title="Article import is not implemented">
           <FileUp className="size-4" aria-hidden="true" />
           Import
         </Button>
