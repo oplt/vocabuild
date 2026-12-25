@@ -22,6 +22,22 @@ export async function getKeys(): Promise<{ groq: string; google: string }> {
 const fail = (code: BackendErrorCode, message: string) =>
   ({ ok: false, error: { code, message } }) as const;
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isTimeoutError(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'name' in error &&
+    error.name === 'TimeoutError'
+  );
+}
+
+const badResponse = () =>
+  fail('bad_response', 'Groq returned an unexpected response.');
+
 const clean = (html: string) =>
   html
     .replace(/<(style|script)[\s\S]*?<\/\1>/gi, ' ')
@@ -186,7 +202,23 @@ Write exactly 5 new sentences in "source_language" (8-18 words, varied topics an
     if (res.status === 429) return fail('rate_limited', 'Groq rate limit reached. Wait a moment and try again.');
     if (!res.ok) return fail('generation_failed', `Groq returned HTTP ${res.status}. Please try again.`);
 
-    const out = JSON.parse((await res.json()).choices[0].message.content);
+    let out: Record<string, unknown>;
+    try {
+      const data: unknown = await res.json();
+      const choices = isRecord(data) ? data.choices : undefined;
+      const first: unknown = Array.isArray(choices) ? choices[0] : undefined;
+      const message = isRecord(first) ? first.message : undefined;
+      const content = isRecord(message) ? message.content : undefined;
+      if (typeof content !== 'string' || !content) return badResponse();
+      const parsed: unknown = JSON.parse(content);
+      if (!isRecord(parsed)) return badResponse();
+      out = parsed;
+    } catch (error) {
+      if (isTimeoutError(error)) {
+        return fail('timeout', 'The request timed out. Please try again.');
+      }
+      return badResponse();
+    }
     const examples = readExamples(out.examples);
     if (examples.length < 5) return fail('generation_failed', 'Too few examples. Please try again.');
 
@@ -247,7 +279,10 @@ Write exactly 5 new sentences in "source_language" (8-18 words, varied topics an
         ...(entry ? { entry } : {}),
       },
     };
-  } catch {
+  } catch (error) {
+    if (isTimeoutError(error)) {
+      return fail('timeout', 'The request timed out. Please try again.');
+    }
     return fail('groq_unreachable', 'Could not get an answer from Groq. Check your connection and try again.');
   }
 }

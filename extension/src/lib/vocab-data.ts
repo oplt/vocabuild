@@ -37,8 +37,7 @@ export type Word = {
 
 export const EMPTY_WORDS: Word[] = []
 
-/** Storage key that changes whenever the vocabulary collection is modified. */
-export const VOCAB_REVISION_KEY = 'vocab-revision'
+export { VOCAB_REVISION_KEY } from './revision'
 
 export const demoWords: Word[] = [
     {

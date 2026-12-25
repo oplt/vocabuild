@@ -5,9 +5,9 @@ import type {FSRSReviewLogEntry} from '@/lib/fsrs'
 import {
     demoWords,
     EMPTY_WORDS,
-    VOCAB_REVISION_KEY,
     type Word,
 } from '@/lib/vocab-data'
+import {VOCAB_REVISION_KEY} from '@/lib/revision'
 import {
     addWord as addStoredWord,
     addWords as addStoredWords,
@@ -29,9 +29,13 @@ function upsertWord(previous: Word[], saved: Word): Word[] {
         : [saved, ...previous]
 }
 
-export function useVocabulary() {
+export interface UseVocabularyOptions {
+    enabled?: boolean
+}
+
+export function useVocabulary({enabled = true}: UseVocabularyOptions = {}) {
     const {data, error, isLoading, mutate} = useSWR<Word[]>(
-        ['vocabulary'],
+        enabled ? ['vocabulary'] : null,
         listWords,
         {
             revalidateOnFocus: false,
@@ -41,24 +45,31 @@ export function useVocabulary() {
 
     // A targeted update can only merge into an existing list.
     const hasDataRef = useRef(false)
+    const wasEnabledRef = useRef(enabled)
     useEffect(() => {
-        if (data !== undefined) hasDataRef.current = true
-    }, [data])
+        if (enabled && data !== undefined) hasDataRef.current = true
+    }, [enabled, data])
 
-    useEffect(
-        () =>
-            extensionStorage.subscribe((changedKey, value) => {
-                if (changedKey !== VOCAB_REVISION_KEY) return
-                // Writes from this context already updated the cache, so only
-                // other contexts need a full revalidation.
-                if (isLocalVocabularyRevision(value)) return
-                void mutate()
-            }),
-        [mutate],
-    )
+    useEffect(() => {
+        if (enabled && !wasEnabledRef.current) void mutate()
+        wasEnabledRef.current = enabled
+        if (!enabled) hasDataRef.current = false
+    }, [enabled, mutate])
+
+    useEffect(() => {
+        if (!enabled) return
+        return extensionStorage.subscribe((changedKey, value) => {
+            if (changedKey !== VOCAB_REVISION_KEY) return
+            // Writes from this context already updated the cache, so only
+            // other contexts need a full revalidation.
+            if (isLocalVocabularyRevision(value)) return
+            void mutate()
+        })
+    }, [enabled, mutate])
 
     const updateCache = useCallback(
         async (updater: (previous: Word[]) => Word[]) => {
+            if (!enabled) return
             if (!hasDataRef.current) {
                 await mutate()
                 return
@@ -68,7 +79,7 @@ export function useVocabulary() {
                 {revalidate: false},
             )
         },
-        [mutate],
+        [enabled, mutate],
     )
 
     const addWord = useCallback(
@@ -226,7 +237,7 @@ export function useVocabulary() {
             resetAllLearningData,
             loadDemoWords,
         },
-        isLoading,
-        error,
+        enabled && isLoading,
+        enabled ? error : undefined,
     ] as const
 }

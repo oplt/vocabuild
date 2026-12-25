@@ -1,26 +1,20 @@
 {
+  "$schema": "https://unpkg.com/knip/schema.json",
   "entry": [
     "manifest.config.ts",
-    "vite.config.ts",
-    "vitest.config.ts",
-    "dashboard.html",
     "src/background/serviceWorker.ts",
     "src/content/index.tsx",
     "src/popup/index.html",
     "src/popup/main.tsx",
     "src/dashboard/main.tsx",
     "public/offscreen.js",
-    "tests/**/*.test.{ts,tsx}",
-    "tests/setup.ts"
+    "tests/**/*.test.{ts,tsx}"
   ],
   "project": [
-    "src/**/*.{ts,tsx}",
+    "src/**/*.{ts,tsx,css}",
     "hooks/**/*.{ts,tsx}",
     "tests/**/*.{ts,tsx}",
-    "*.ts"
-  ],
-  "ignoreDependencies": [
-    "@crxjs/vite-plugin",
-    "@tailwindcss/vite"
+    "*.ts",
+    "public/**/*.js"
   ]
 }

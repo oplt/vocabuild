@@ -920,9 +920,13 @@ export function ExercisesPage({
   onRecordPractice?: (attempts: ExerciseAttemptEntry[]) => void
 }) {
   const [history, , historyLoading] = useExtensionStorage<unknown>('history', [])
-  const [storedAttempts, setStoredAttempts] = useExtensionStorage<ExerciseAttemptEntry[]>(
+  const [storedAttempts, setStoredAttempts] = useExtensionStorage<ExerciseAttemptEntry[] | null>(
     EXERCISE_ATTEMPTS_STORAGE_KEY,
     [],
+  )
+  const attempts = useMemo(
+    () => (Array.isArray(storedAttempts) ? storedAttempts : []),
+    [storedAttempts],
   )
   const [session, setSession] = useState<ActiveSession | null>(null)
   const [summary, setSummary] = useState<SessionResult[] | null>(null)
@@ -948,7 +952,11 @@ export function ExercisesPage({
     if (onRecordPractice) {
       onRecordPractice(entries)
     } else {
-      void setStoredAttempts((prev) => [...entries, ...prev].slice(0, MAX_EXERCISE_ATTEMPTS))
+      void setStoredAttempts((prev) =>
+        [...entries, ...(Array.isArray(prev) ? prev : [])].slice(0, MAX_EXERCISE_ATTEMPTS),
+      ).catch((error) => {
+        console.warn('[Vocabuild] Could not save exercise attempts.', error)
+      })
     }
   }
 
@@ -1035,7 +1043,7 @@ export function ExercisesPage({
               const meta = TYPE_META[type]
               const Icon = meta.icon
               const count = exerciseMap[type].length
-              const attemptsForType = storedAttempts.filter((a) => a.type === type)
+              const attemptsForType = attempts.filter((a) => a.type === type)
               const accuracyForType =
                 attemptsForType.length > 0
                   ? Math.round(

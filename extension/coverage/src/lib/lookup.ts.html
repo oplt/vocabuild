@@ -35,30 +35,30 @@
         <div class='clearfix'>
             
             <div class='fl pad1y space-right2'>
-                <span class="strong">0% </span>
+                <span class="strong">81.81% </span>
                 <span class="quiet">Statements</span>
-                <span class='fraction'>0/11</span>
+                <span class='fraction'>9/11</span>
             </div>
         
             
             <div class='fl pad1y space-right2'>
-                <span class="strong">0% </span>
+                <span class="strong">75% </span>
                 <span class="quiet">Branches</span>
-                <span class='fraction'>0/8</span>
+                <span class='fraction'>6/8</span>
             </div>
         
             
             <div class='fl pad1y space-right2'>
-                <span class="strong">0% </span>
+                <span class="strong">100% </span>
                 <span class="quiet">Functions</span>
-                <span class='fraction'>0/3</span>
+                <span class='fraction'>3/3</span>
             </div>
         
             
             <div class='fl pad1y space-right2'>
-                <span class="strong">0% </span>
+                <span class="strong">100% </span>
                 <span class="quiet">Lines</span>
-                <span class='fraction'>0/8</span>
+                <span class='fraction'>8/8</span>
             </div>
         
             
@@ -73,7 +73,7 @@
             </div>
         </template>
     </div>
-    <div class='status-line low'></div>
+    <div class='status-line high'></div>
     
     <pre><table class="coverage">
 <tr><td class="line-count quiet"><a name='L1'></a><a href='#L1'>1</a>
@@ -115,13 +115,11 @@
 <a name='L37'></a><a href='#L37'>37</a></td><td class="line-coverage quiet"><span class="cline-any cline-neutral">&nbsp;</span>
 <span class="cline-any cline-neutral">&nbsp;</span>
 <span class="cline-any cline-neutral">&nbsp;</span>
-<span class="cline-any cline-no">&nbsp;</span>
-<span class="cline-any cline-no">&nbsp;</span>
-<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-yes">6x</span>
+<span class="cline-any cline-yes">12x</span>
+<span class="cline-any cline-yes">12x</span>
 <span class="cline-any cline-neutral">&nbsp;</span>
-<span class="cline-any cline-no">&nbsp;</span>
-<span class="cline-any cline-neutral">&nbsp;</span>
-<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-yes">4x</span>
 <span class="cline-any cline-neutral">&nbsp;</span>
 <span class="cline-any cline-neutral">&nbsp;</span>
 <span class="cline-any cline-neutral">&nbsp;</span>
@@ -129,10 +127,10 @@
 <span class="cline-any cline-neutral">&nbsp;</span>
 <span class="cline-any cline-neutral">&nbsp;</span>
 <span class="cline-any cline-neutral">&nbsp;</span>
-<span class="cline-any cline-no">&nbsp;</span>
-<span class="cline-any cline-no">&nbsp;</span>
 <span class="cline-any cline-neutral">&nbsp;</span>
 <span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-yes">3x</span>
+<span class="cline-any cline-yes">3x</span>
 <span class="cline-any cline-neutral">&nbsp;</span>
 <span class="cline-any cline-neutral">&nbsp;</span>
 <span class="cline-any cline-neutral">&nbsp;</span>
@@ -145,28 +143,30 @@
 <span class="cline-any cline-neutral">&nbsp;</span>
 <span class="cline-any cline-neutral">&nbsp;</span>
 <span class="cline-any cline-neutral">&nbsp;</span>
-<span class="cline-any cline-no">&nbsp;</span>
-<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-yes">3x</span>
+<span class="cline-any cline-yes">3x</span>
 <span class="cline-any cline-neutral">&nbsp;</span>
 <span class="cline-any cline-neutral">&nbsp;</span></td><td class="text"><pre class="prettyprint lang-js">import type { LookupResult } from './types';
 &nbsp;
-function <span class="fstat-no" title="function not covered" >firstNonEmpty(</span>values: ReadonlyArray&lt;string | null | undefined&gt;): string {
-<span class="cstat-no" title="statement not covered" >  for (const value of values) {</span>
-    const trimmed = <span class="cstat-no" title="statement not covered" >typeof value === 'string' ? value.trim() : '';</span>
-<span class="cstat-no" title="statement not covered" >    if (trimmed) <span class="cstat-no" title="statement not covered" >return trimmed;</span></span>
+function firstNonEmpty(values: ReadonlyArray&lt;string | null | undefined&gt;): string {
+  for (const value of values) {
+    const trimmed = typeof value === 'string' ? value.trim() : '';
+    if (trimmed) return trimmed;
   }
-<span class="cstat-no" title="statement not covered" >  return '';</span>
+  return '';
 }
 &nbsp;
 /**
  * Short gloss of the contextual sense from the lexical profile or sense summary.
  * Never uses examples[].translation, which translates the whole sentence.
  */
-export function <span class="fstat-no" title="function not covered" >getContextualGloss(</span>
+export function getContextualGloss(
   result: Pick&lt;LookupResult, 'entry' | 'sense_summary'&gt; | null | undefined,
 ): string {
-<span class="cstat-no" title="statement not covered" >  if (!result) <span class="cstat-no" title="statement not covered" >return '';</span></span>
-<span class="cstat-no" title="statement not covered" >  return firstNonEmpty([</span>
+  <span class="missing-if-branch" title="if path not taken" >I</span>if (!result) <span class="cstat-no" title="statement not covered" >return '';</span>
+  return firstNonEmpty([
     result.entry?.equivalents?.join(', '),
     result.entry?.definition,
     result.sense_summary,
@@ -178,11 +178,11 @@ export function <span class="fstat-no" title="function not covered" >getContextu
  * lexical profile's equivalents and definition, then the sense summary and
  * dictionary meaning. Never uses the example sentence translation.
  */
-export function <span class="fstat-no" title="function not covered" >getContextualTranslation(</span>
+export function getContextualTranslation(
   result: Pick&lt;LookupResult, 'entry' | 'sense_summary' | 'meanings'&gt; | null | undefined,
 ): string {
-<span class="cstat-no" title="statement not covered" >  if (!result) <span class="cstat-no" title="statement not covered" >return '';</span></span>
-<span class="cstat-no" title="statement not covered" >  return firstNonEmpty([getContextualGloss(result), result.meanings?.[0]?.definition]);</span>
+  <span class="missing-if-branch" title="if path not taken" >I</span>if (!result) <span class="cstat-no" title="statement not covered" >return '';</span>
+  return firstNonEmpty([getContextualGloss(result), result.meanings?.[0]?.definition]);
 }
 &nbsp;</pre></td></tr></table></pre>
 
@@ -191,7 +191,7 @@ export function <span class="fstat-no" title="function not covered" >getContextu
             <div class='footer quiet pad2 space-top1 center small'>
                 Code coverage generated by
                 <a href="https://vitest.dev/" target="_blank" rel="noopener noreferrer">Vitest</a>
-                at 2026-12-25T15:02:05.585Z
+                at 2026-12-25T15:37:52.167Z
             </div>
         <script src="../../prettify.js"></script>
         <script src="../../sorter.js"></script>

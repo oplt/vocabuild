@@ -66,6 +66,12 @@ class LocalDatabase extends Dexie {
       reviews: 'id, reviewedAtMs, day, wordId',
       daily: 'day',
     });
+    this.version(3).stores({
+      words: 'id, identityKey, createdAt, updatedAt, status, [createdAt+id]',
+      meta: 'key',
+      reviews: 'id, reviewedAtMs, day, wordId',
+      daily: 'day',
+    });
   }
 }
 
@@ -85,11 +91,60 @@ export function getLocalDatabase(): LocalDatabase {
 
 export function toReviewRow(
   log: FSRSReviewLogEntry,
-  previousWord: Word,
+  previousWord?: Word,
 ): ReviewRow | null {
+  if (!log || typeof log !== 'object') return null;
+  if (
+    typeof log.id !== 'string' ||
+    !log.id.trim() ||
+    typeof log.wordId !== 'string' ||
+    !log.wordId.trim() ||
+    typeof log.term !== 'string' ||
+    !log.term.trim() ||
+    !['again', 'hard', 'good', 'easy'].includes(log.rating) ||
+    typeof log.due !== 'string' ||
+    typeof log.reviewedAt !== 'string'
+  ) {
+    return null;
+  }
+
   const reviewedAtMs = Date.parse(log.reviewedAt);
-  if (!Number.isFinite(reviewedAtMs)) return null;
-  return { ...log, reviewedAtMs, day: getLocalDateKey(new Date(reviewedAtMs)), previousWord };
+  const dueMs = Date.parse(log.due);
+  if (!Number.isFinite(reviewedAtMs) || !Number.isFinite(dueMs)) return null;
+
+  const numericFields = [
+    log.state,
+    log.stability,
+    log.difficulty,
+    log.scheduledDays,
+  ];
+  if (
+    !numericFields.every(
+      (value) =>
+        typeof value === 'number' && Number.isFinite(value) && value >= 0,
+    ) ||
+    !Number.isInteger(log.state) ||
+    log.state < 0 ||
+    log.state > 3
+  ) {
+    return null;
+  }
+
+  if (
+    log.durationMs !== undefined &&
+    (typeof log.durationMs !== 'number' ||
+      !Number.isFinite(log.durationMs) ||
+      log.durationMs < 0)
+  ) {
+    return null;
+  }
+
+  return {
+    ...log,
+    reviewedAtMs,
+    day: getLocalDateKey(new Date(reviewedAtMs)),
+    ...(previousWord ? {previousWord} : {}),
+  };
 }
 
 export function emptyDailyStats(day: string): DailyReviewStats {

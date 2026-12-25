@@ -11,6 +11,7 @@ import {
 import {
   createAppTheme,
   isRtlLanguage,
+  resolveThemeMode,
   type ResolvedThemeMode,
   type TextDirection,
   type ThemeMode,
@@ -77,8 +78,7 @@ export function AppThemeProvider({
     return () => mq.removeEventListener('change', onChange);
   }, []);
 
-  const resolvedMode: ResolvedThemeMode =
-    mode === 'system' ? (systemDark ? 'dark' : 'light') : mode;
+  const resolvedMode: ResolvedThemeMode = resolveThemeMode(mode, systemDark);
   const direction: TextDirection = isRtlLanguage(language) ? 'rtl' : 'ltr';
 
   useEffect(() => {

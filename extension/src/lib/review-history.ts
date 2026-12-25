@@ -8,10 +8,10 @@ import {
     getLocalDatabase,
     hasIndexedDb,
     LEGACY_HISTORY_DB_NAME,
+    toReviewRow,
     type DailyReviewStats,
     type ReviewRow,
 } from './local-database';
-import {getLocalDateKey} from './story-generator';
 
 /**
  * Long-term review history. Review events live in the same IndexedDB database
@@ -36,17 +36,31 @@ export function isReviewHistoryAvailable(): boolean {
     return hasIndexedDb();
 }
 
-function mergeIntoTotals(totals: ReviewHistoryTotals, day: DailyReviewStats): void {
-    totals.reviews += day.reviews;
-    totals.days += 1;
-    totals.byRating.again += day.again;
-    totals.byRating.hard += day.hard;
-    totals.byRating.good += day.good;
-    totals.byRating.easy += day.easy;
+function readCount(value: unknown): number {
+    return typeof value === 'number' && Number.isFinite(value)
+        ? Math.max(0, Math.floor(value))
+        : 0;
 }
 
-function readDailyCount(value: unknown): number {
-    return typeof value === 'number' && Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0;
+/** Normalizes an untrusted daily row so malformed storage cannot poison totals. */
+function normalizeDaily(row: Partial<DailyReviewStats> | null | undefined, day: string): DailyReviewStats {
+    return {
+        day,
+        reviews: readCount(row?.reviews),
+        again: readCount(row?.again),
+        hard: readCount(row?.hard),
+        good: readCount(row?.good),
+        easy: readCount(row?.easy),
+    };
+}
+
+function mergeIntoTotals(totals: ReviewHistoryTotals, day: DailyReviewStats): void {
+    totals.reviews += readCount(day.reviews);
+    totals.days += 1;
+    totals.byRating.again += readCount(day.again);
+    totals.byRating.hard += readCount(day.hard);
+    totals.byRating.good += readCount(day.good);
+    totals.byRating.easy += readCount(day.easy);
 }
 
 /**
@@ -59,88 +73,75 @@ async function migrateLegacyHistoryDatabase(): Promise<void> {
 
     if (await db.meta.get(LEGACY_MIGRATION_MARKER)) return;
 
-    const legacy = new Dexie(LEGACY_HISTORY_DB_NAME);
-
-    legacy.version(1).stores({
-        reviews: 'id, reviewedAtMs, day, wordId',
-        daily: 'day',
-        meta: 'key',
-    });
-
+    let legacy: Dexie | null = null;
     try {
+        legacy = new Dexie(LEGACY_HISTORY_DB_NAME);
+        legacy.version(1).stores({
+            reviews: 'id, reviewedAtMs, day, wordId',
+            daily: 'day',
+            meta: 'key',
+        });
+
         await legacy.open();
 
-        const reviewRows = (
-            await legacy.table('reviews').toArray()
-        ) as unknown[];
+        const reviewRows = (await legacy.table('reviews').toArray()) as unknown[];
+        const dailyRows = (await legacy.table('daily').toArray()) as unknown[];
 
-        const dailyRows = (
-            await legacy.table('daily').toArray()
-        ) as unknown[];
+        await db.transaction('rw', db.reviews, db.daily, db.meta, async () => {
+            // Prevent concurrent duplicate migration.
+            if (await db.meta.get(LEGACY_MIGRATION_MARKER)) return;
 
-        await db.transaction(
-            'rw',
-            db.reviews,
-            db.daily,
-            db.meta,
-            async () => {
-                // Prevent concurrent duplicate migration.
-                if (await db.meta.get(LEGACY_MIGRATION_MARKER)) {
-                    return;
+            // Filter to valid ids, then bulk-fetch existing keys to avoid N+1.
+            const validReviews: ReviewRow[] = [];
+            for (const raw of reviewRows) {
+                const row = raw as ReviewRow | null;
+                if (row && typeof row.id === 'string' && row.id) {
+                    validReviews.push(row);
                 }
+            }
 
-                for (const raw of reviewRows) {
-                    const row = raw as ReviewRow | null;
+            if (validReviews.length > 0) {
+                const ids = validReviews.map((r) => r.id);
+                const existing = await db.reviews.bulkGet(ids);
+                const toPut = validReviews.filter((_, i) => existing[i] === undefined);
+                if (toPut.length > 0) await db.reviews.bulkPut(toPut);
+            }
 
-                    if (!row || typeof row.id !== 'string' || !row.id) {
-                        continue;
-                    }
+            // Daily aggregates: merge all legacy days into a map, then bulkPut.
+            const dailyByDay = new Map<string, DailyReviewStats>();
+            for (const raw of dailyRows) {
+                const legacyDay = raw as Partial<DailyReviewStats> | null;
+                if (!legacyDay || typeof legacyDay.day !== 'string' || !legacyDay.day) continue;
 
-                    if (await db.reviews.get(row.id)) continue;
+                const day = legacyDay.day;
+                const current = dailyByDay.get(day)
+                    ?? normalizeDaily(await db.daily.get(day), day)
+                    ?? emptyDailyStats(day);
 
-                    await db.reviews.put(row);
-                }
+                current.reviews += readCount(legacyDay.reviews);
+                current.again += readCount(legacyDay.again);
+                current.hard += readCount(legacyDay.hard);
+                current.good += readCount(legacyDay.good);
+                current.easy += readCount(legacyDay.easy);
+                dailyByDay.set(day, current);
+            }
 
-                for (const raw of dailyRows) {
-                    const legacyDay =
-                        raw as Partial<DailyReviewStats> | null;
+            if (dailyByDay.size > 0) {
+                await db.daily.bulkPut([...dailyByDay.values()]);
+            }
 
-                    if (
-                        !legacyDay ||
-                        typeof legacyDay.day !== 'string' ||
-                        !legacyDay.day
-                    ) {
-                        continue;
-                    }
-
-                    const current =
-                        (await db.daily.get(legacyDay.day)) ??
-                        emptyDailyStats(legacyDay.day);
-
-                    current.reviews += readDailyCount(legacyDay.reviews);
-                    current.again += readDailyCount(legacyDay.again);
-                    current.hard += readDailyCount(legacyDay.hard);
-                    current.good += readDailyCount(legacyDay.good);
-                    current.easy += readDailyCount(legacyDay.easy);
-
-                    await db.daily.put(current);
-                }
-
-                await db.meta.put({
-                    key: LEGACY_MIGRATION_MARKER,
-                    value: Date.now(),
-                });
-            },
-        );
+            await db.meta.put({key: LEGACY_MIGRATION_MARKER, value: Date.now()});
+        });
     } catch (error) {
-      legacy.close();
-
-      console.warn(
-        '[Vocabuild] Could not migrate legacy history.',
-        error,
-      );
-
-      throw error;
+        console.warn('[Vocabuild] Could not migrate legacy history.', error);
+        throw error;
+    } finally {
+        // Always close the legacy connection, on success and failure alike.
+        try {
+            legacy?.close();
+        } catch {
+            // ignore close errors
+        }
     }
 }
 
@@ -161,47 +162,54 @@ export function ensureReviewHistoryReady(): Promise<void> {
 /** Daily aggregates, oldest day first. */
 export async function getDailyReviewStats(
     limit = 365,
+    strict = false,
 ): Promise<DailyReviewStats[]> {
     if (!isReviewHistoryAvailable()) return [];
-
     if (Number.isNaN(limit) || limit <= 0) return [];
 
     try {
         await ensureReviewHistoryReady();
 
-        const query = getLocalDatabase()
-            .daily
-            .orderBy('day')
-            .reverse();
-
+        const query = getLocalDatabase().daily.orderBy('day').reverse();
         const rows = Number.isFinite(limit)
-            ? await query
-                  .limit(Math.max(0, Math.floor(limit)))
-                  .toArray()
+            ? await query.limit(Math.max(0, Math.floor(limit))).toArray()
             : await query.toArray();
 
-        return rows.reverse();
+        return rows.reverse().map((row) => normalizeDaily(row, row.day));
     } catch (error) {
-        console.warn(
-            '[Vocabuild] Could not read daily review statistics.',
-            error,
-        );
-
+        if (strict) throw error;
+        console.warn('[Vocabuild] Could not read daily review statistics.', error);
         return [];
     }
 }
 
-/** Lifetime totals derived from the daily aggregates. */
+/**
+ * Lifetime totals derived from the daily aggregates.
+ * Streams rows with a cursor to avoid materializing the whole table.
+ */
 export async function getReviewHistoryTotals(): Promise<ReviewHistoryTotals> {
     const totals: ReviewHistoryTotals = {
         reviews: 0,
         days: 0,
         byRating: {again: 0, hard: 0, good: 0, easy: 0},
     };
-    for (const day of await getDailyReviewStats(Number.POSITIVE_INFINITY)) {
-        mergeIntoTotals(totals, day);
+
+    if (!isReviewHistoryAvailable()) return totals;
+
+    try {
+        await ensureReviewHistoryReady();
+
+        await getLocalDatabase()
+            .daily.orderBy('day')
+            .each((day) => {
+                mergeIntoTotals(totals, normalizeDaily(day, day.day));
+            });
+
+        return totals;
+    } catch (error) {
+        console.warn('[Vocabuild] Could not read review history totals.', error);
+        return totals;
     }
-    return totals;
 }
 
 /**
@@ -216,32 +224,46 @@ export async function backfillReviewHistory(logs: FSRSReviewLogEntry[]): Promise
     try {
         await ensureReviewHistoryReady();
         const db = getLocalDatabase();
+
         return await db.transaction('rw', db.reviews, db.daily, db.meta, async () => {
             const marker = await db.meta.get(BACKFILL_MARKER);
             if (marker) return 0;
 
-            const byDay = new Map<string, DailyReviewStats>();
-            let imported = 0;
+            // Normalize + validate first, then bulk-fetch existing ids.
+            const candidates: ReviewRow[] = [];
+            const seenIds = new Set<string>();
             for (const log of logs) {
-                const reviewedAtMs = Date.parse(log.reviewedAt);
-                if (!Number.isFinite(reviewedAtMs)) continue;
-                const record: ReviewRow = {
-                    ...log,
-                    reviewedAtMs,
-                    day: getLocalDateKey(new Date(reviewedAtMs)),
-                };
-                if (typeof record.id !== 'string' || !record.id) continue;
-                if (await db.reviews.get(record.id)) continue;
-                await db.reviews.add(record);
-                const current = byDay.get(record.day) ?? (await db.daily.get(record.day)) ?? emptyDailyStats(record.day);
-                addDailyReview(current, log.rating);
-                byDay.set(record.day, current);
-                imported += 1;
+                const row = toReviewRow(log);
+                if (!row || seenIds.has(row.id)) continue;
+                seenIds.add(row.id);
+                candidates.push(row);
             }
 
-            if (byDay.size > 0) await db.daily.bulkPut([...byDay.values()]);
+            if (candidates.length === 0) return 0;
+
+            const existing = await db.reviews.bulkGet(candidates.map((r) => r.id));
+            const fresh = candidates.filter((_, i) => existing[i] === undefined);
+
+            if (fresh.length > 0) {
+                await db.reviews.bulkAdd(fresh);
+            }
+
+            // Aggregate daily counts from the fresh rows only.
+            const byDay = new Map<string, DailyReviewStats>();
+            for (const record of fresh) {
+                const current = byDay.get(record.day)
+                    ?? normalizeDaily(await db.daily.get(record.day), record.day)
+                    ?? emptyDailyStats(record.day);
+                addDailyReview(current, record.rating);
+                byDay.set(record.day, current);
+            }
+
+            if (byDay.size > 0) {
+                await db.daily.bulkPut([...byDay.values()]);
+            }
+
             await db.meta.put({key: BACKFILL_MARKER, value: true});
-            return imported;
+            return fresh.length;
         });
     } catch (error) {
         console.warn('[Vocabuild] Could not backfill review history.', error);
@@ -251,6 +273,9 @@ export async function backfillReviewHistory(logs: FSRSReviewLogEntry[]): Promise
 
 /** Reads the capped chrome.storage log list and backfills it once. */
 export async function backfillReviewHistoryFromStorage(): Promise<number> {
-    const logs = await extensionStorage.get<FSRSReviewLogEntry[]>(REVIEW_LOGS_STORAGE_KEY, []);
+    const stored = await extensionStorage.get<unknown>(REVIEW_LOGS_STORAGE_KEY, []);
+    const logs = Array.isArray(stored)
+        ? (stored as FSRSReviewLogEntry[])
+        : [];
     return backfillReviewHistory(logs);
 }

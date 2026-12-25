@@ -108,9 +108,15 @@ export function isLookupResult(value: unknown): value is LookupResult {
 export function normalizeBaseUrl(raw: string): string {
   let value = raw.trim();
   if (!value) return '';
-  if (!/^https?:\/\//i.test(value)) {
-    value = `http://${value}`;
+
+  const hasHttpScheme = /^https?:\/\//i.test(value);
+  const hasScheme = /^[a-z][a-z0-9+.-]*:/i.test(value);
+  const hasHostPort = /^[^/:]+:\d+(?:[\/?#]|$)/.test(value);
+  if ((hasScheme && !hasHttpScheme && !hasHostPort) || (/^https?:/i.test(value) && !hasHttpScheme)) {
+    return '';
   }
+  if (!hasHttpScheme) value = `http://${value}`;
+
   try {
     const url = new URL(value);
     url.hash = '';
@@ -202,6 +208,15 @@ function mapHttpError(response: Response, payload: unknown): LookupErrorPayload 
   };
 }
 
+function isTimeoutError(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'name' in error &&
+    error.name === 'TimeoutError'
+  );
+}
+
 async function fetchWithTimeout(
   url: string,
   init: RequestInit,
@@ -212,7 +227,7 @@ async function fetchWithTimeout(
     const response = await fetch(url, { ...init, signal, cache: 'no-store' });
     return { ok: true, data: response };
   } catch (error) {
-    const timedOut = error instanceof DOMException && error.name === 'TimeoutError';
+    const timedOut = isTimeoutError(error);
     return {
       ok: false,
       error: timedOut
@@ -222,11 +237,14 @@ async function fetchWithTimeout(
   }
 }
 
-async function readJson(response: Response): Promise<unknown> {
+async function readJson(response: Response): Promise<ApiResult<unknown>> {
   try {
-    return (await response.json()) as unknown;
-  } catch {
-    return null;
+    return {ok: true, data: (await response.json()) as unknown};
+  } catch (error) {
+    if (isTimeoutError(error)) {
+      return {ok: false, error: {code: 'timeout', message: TIMEOUT_MESSAGE}};
+    }
+    return {ok: true, data: null};
   }
 }
 
@@ -248,7 +266,9 @@ export async function lookupWord(
   if (!responseResult.ok) return responseResult;
 
   const response = responseResult.data;
-  const payloadJson = await readJson(response);
+  const payloadResult = await readJson(response);
+  if (!payloadResult.ok) return payloadResult;
+  const payloadJson = payloadResult.data;
 
   if (!response.ok) {
     return { ok: false, error: mapHttpError(response, payloadJson) };
@@ -279,7 +299,9 @@ export async function checkHealth(apiBaseUrl: string): Promise<TestConnectionRes
   if (!responseResult.ok) return responseResult;
 
   const response = responseResult.data;
-  const payloadJson = await readJson(response);
+  const payloadResult = await readJson(response);
+  if (!payloadResult.ok) return payloadResult;
+  const payloadJson = payloadResult.data;
 
   if (!response.ok) {
     return { ok: false, error: mapHttpError(response, payloadJson) };

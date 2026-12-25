@@ -7,9 +7,16 @@ import {
   type Grade,
 } from 'ts-fsrs';
 
-import { getContextualTranslation } from './lookup';
-import type { LookupResult, TargetLang } from './types';
 import type { SerializedFSRSCard, Word, WordStatus } from './vocab-data';
+import { createNewWordCard } from './word-identity';
+
+export {
+  buildLookupIdentityKey,
+  buildWordIdentityKey,
+  createNewWordCard,
+  getWordIdentityKey,
+  lookupResultToWord,
+} from './word-identity';
 
 export type ReviewGrade = 'again' | 'hard' | 'good' | 'easy';
 
@@ -54,10 +61,26 @@ export const MAX_REVIEW_LOGS = 5000;
 export const EXERCISE_ATTEMPTS_STORAGE_KEY = 'exercise-attempts';
 export const MAX_EXERCISE_ATTEMPTS = 5000;
 
-const scheduler = fsrs({
+export interface FSRSSchedulerOptions {
+  desiredRetention?: number;
+  maximumInterval?: number;
+  enableFuzz?: boolean;
+}
+
+const defaultScheduler = fsrs({
   enable_fuzz: true,
   enable_short_term: true,
 });
+
+function getScheduler(options?: FSRSSchedulerOptions) {
+  if (!options) return defaultScheduler;
+  return fsrs({
+    enable_fuzz: options.enableFuzz ?? true,
+    enable_short_term: true,
+    request_retention: options.desiredRetention ?? 0.9,
+    maximum_interval: options.maximumInterval ?? 36_500,
+  });
+}
 
 const GRADE_TO_RATING: Record<ReviewGrade, Grade> = {
   again: Rating.Again,
@@ -99,10 +122,6 @@ export function fromTsFsrsCard(card: Card): SerializedFSRSCard {
   };
 }
 
-export function createNewWordCard(now = new Date()): SerializedFSRSCard {
-  return fromTsFsrsCard(createEmptyCard(now));
-}
-
 /** A card is valid when every numeric field is finite and its dates parse. */
 function isValidSerializedCard(card?: SerializedFSRSCard): card is SerializedFSRSCard {
   if (!card) return false;
@@ -115,7 +134,8 @@ function isValidSerializedCard(card?: SerializedFSRSCard): card is SerializedFSR
     card.lapses,
     card.state,
   ];
-  if (!numbers.every((value) => typeof value === 'number' && Number.isFinite(value))) return false;
+  if (!numbers.every((value) => typeof value === 'number' && Number.isFinite(value) && value >= 0)) return false;
+  if (!Number.isInteger(card.state)) return false;
   if (!Number.isFinite(new Date(card.due).getTime())) return false;
   if (card.last_review && !Number.isFinite(new Date(card.last_review).getTime())) return false;
   return card.state >= State.New && card.state <= State.Relearning;
@@ -145,6 +165,7 @@ export function migrateWordCard(word: Word, now = new Date()): SerializedFSRSCar
   const remainingDays = Math.max(0, Math.round(word.dueInDays ?? 0));
   return {
     due: new Date(now.getTime() + remainingDays * DAY_MS).toISOString(),
+    last_review: now.toISOString(),
     stability: Math.max(0.1, stabilityFromStrength(word.strength)),
     difficulty: difficultyFromStrength(word.strength),
     scheduled_days: remainingDays,
@@ -174,7 +195,13 @@ export function normalizeWord(word: Word, now = new Date()): Word {
 }
 
 function getWordCard(word: Word, now = new Date()): Card {
-  return toTsFsrsCard(migrateWordCard(word, now), now);
+  const card = toTsFsrsCard(migrateWordCard(word, now), now);
+  if (card.state !== State.New && !card.last_review) {
+    // Older records can contain a non-new card without last_review. Supply a
+    // conservative in-memory timestamp instead of discarding the saved card.
+    card.last_review = new Date(Math.min(now.getTime(), card.due.getTime()));
+  }
+  return card;
 }
 
 export function formatInterval(due: Date, now: Date): string {
@@ -221,9 +248,10 @@ export function getWordDueInDays(word: Word, now = new Date()): number {
 export function previewSchedule(
   word: Word,
   now = new Date(),
+  options?: FSRSSchedulerOptions,
 ): Record<ReviewGrade, { intervalLabel: string; days: number; nextDueIso: string }> {
   const card = getWordCard(word, now);
-  const recordLog = scheduler.repeat(card, now);
+  const recordLog = getScheduler(options).repeat(card, now);
 
   const build = (grade: ReviewGrade) => {
     const item = recordLog[GRADE_TO_RATING[grade]];
@@ -242,10 +270,14 @@ export function previewSchedule(
   };
 }
 
-export function getWordRetrievability(word: Word, now = new Date()): number {
-  const card = toTsFsrsCard(word.fsrs, now);
+export function getWordRetrievability(
+  word: Word,
+  now = new Date(),
+  options?: FSRSSchedulerOptions,
+): number {
+  const card = getWordCard(word, now);
   if (card.state === State.New) return 0;
-  return scheduler.retrievability(card, now);
+  return getScheduler(options).retrievability(card, now);
 }
 
 export function gradeWordWithFSRS(
@@ -253,10 +285,11 @@ export function gradeWordWithFSRS(
   grade: ReviewGrade,
   now = new Date(),
   durationMs?: number,
+  options?: FSRSSchedulerOptions,
 ): { updatedWord: Word; reviewLog: FSRSReviewLogEntry } {
   const card = getWordCard(word, now);
   const rating = GRADE_TO_RATING[grade];
-  const recordLog = scheduler.repeat(card, now);
+  const recordLog = getScheduler(options).repeat(card, now);
   const result = recordLog[rating];
   const nextCard = result.card;
   const log = result.log;
@@ -289,185 +322,4 @@ export function gradeWordWithFSRS(
   };
 
   return { updatedWord, reviewLog };
-}
-
-const PART_OF_SPEECH_ALIASES: Readonly<Record<string, Word['partOfSpeech']>> = {
-  // Nouns
-  noun: 'noun',
-  nouns: 'noun',
-  'proper noun': 'noun',
-  'common noun': 'noun',
-  substantive: 'noun',
-  substantief: 'noun',
-  substantiv: 'noun',
-  substantivo: 'noun',
-  substantif: 'noun',
-  zelfstandig: 'noun',
-  'zelfstandig naamwoord': 'noun',
-  nom: 'noun',
-  nomen: 'noun',
-  существительное: 'noun',
-  существительные: 'noun',
-  // Verbs
-  verb: 'verb',
-  verbs: 'verb',
-  'phrasal verb': 'verb',
-  werkwoord: 'verb',
-  werkwoorden: 'verb',
-  verbe: 'verb',
-  verbo: 'verb',
-  verbum: 'verb',
-  глагол: 'verb',
-  глаголы: 'verb',
-  // Adjectives
-  adj: 'adjective',
-  adjective: 'adjective',
-  adjectives: 'adjective',
-  adjectief: 'adjective',
-  adjectif: 'adjective',
-  bijvoeglijk: 'adjective',
-  'bijvoeglijk naamwoord': 'adjective',
-  adjetivo: 'adjective',
-  adjetiva: 'adjective',
-  adjetivos: 'adjective',
-  adjetivas: 'adjective',
-  aggettivo: 'adjective',
-  aggettivi: 'adjective',
-  прилагательное: 'adjective',
-  прилагательные: 'adjective',
-  // Adverbs
-  adv: 'adverb',
-  adverb: 'adverb',
-  adverbs: 'adverb',
-  adverbium: 'adverb',
-  bijwoord: 'adverb',
-  adverbe: 'adverb',
-  adverbio: 'adverb',
-  avverbio: 'adverb',
-  avverbi: 'adverb',
-  наречие: 'adverb',
-  наречия: 'adverb',
-  // Phrases
-  phrase: 'phrase',
-  phrases: 'phrase',
-  idiom: 'phrase',
-  idioms: 'phrase',
-  'idiomatic expression': 'phrase',
-  expression: 'phrase',
-  expressions: 'phrase',
-  uitdrukking: 'phrase',
-  uitdrukkingen: 'phrase',
-  locution: 'phrase',
-  locuciones: 'phrase',
-  locuzione: 'phrase',
-  locuzioni: 'phrase',
-  frase: 'phrase',
-  frases: 'phrase',
-  выражение: 'phrase',
-  выражения: 'phrase',
-  // Explicitly unrecognized
-  unknown: 'unknown',
-  other: 'unknown',
-}
-
-function normalizePartOfSpeech(raw?: string): Word['partOfSpeech'] {
-  const normalized = (raw ?? '')
-    .toLocaleLowerCase()
-    .replace(/[^\p{L}\p{N}]+/gu, ' ')
-    .trim();
-  if (!normalized) return 'unknown';
-
-  const padded = ` ${normalized} `;
-  const aliases = Object.keys(PART_OF_SPEECH_ALIASES).sort((a, b) => b.length - a.length);
-  for (const alias of aliases) {
-    if (padded.includes(` ${alias} `)) {
-      const mapped = PART_OF_SPEECH_ALIASES[alias];
-      if (mapped) return mapped;
-    }
-  }
-  return 'unknown';
-}
-
-function normalizeIdentityPart(value?: string): string {
-  return (value ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
-}
-
-export function buildWordIdentityKey(parts: {
-  sourceLanguage?: string;
-  targetLanguage?: string;
-  lemma: string;
-  sense?: string;
-}): string {
-  return [
-    normalizeIdentityPart(parts.sourceLanguage),
-    normalizeIdentityPart(parts.targetLanguage),
-    normalizeIdentityPart(parts.lemma),
-    normalizeIdentityPart(parts.sense),
-  ].join('|');
-}
-
-export function buildLookupIdentityKey(result: LookupResult, targetLang: TargetLang): string {
-  const lemma = result.word;
-  const sense =
-    result.sense_summary?.trim() ||
-    result.entry?.definition?.trim() ||
-    result.meanings[0]?.definition?.trim() ||
-    getContextualTranslation(result) ||
-    '';
-  return buildWordIdentityKey({
-    sourceLanguage: result.language,
-    targetLanguage: targetLang,
-    lemma,
-    sense,
-  });
-}
-
-export function getWordIdentityKey(word: Word): string {
-  if (word.identityKey) return word.identityKey;
-  return buildWordIdentityKey({
-    sourceLanguage: word.language,
-    targetLanguage: word.targetLanguage,
-    lemma: word.term,
-    sense: word.sense ?? word.definition ?? word.translation,
-  });
-}
-
-/**
- * Converts a Vocabuild LookupResult (definitions, translations, examples, language)
- * into a local-first FSRS flashcard without making any additional AI requests.
- */
-export function lookupResultToWord(
-  result: LookupResult,
-  targetLang: TargetLang,
-  source = 'Web lookup',
-  now = new Date(),
-): Word {
-  const primaryMeaning = result.meanings[0];
-  const primaryExample = result.examples[0];
-  const entry = result.entry ?? undefined;
-  const translation = getContextualTranslation(result);
-  const definition = entry?.definition?.trim() || primaryMeaning?.definition?.trim();
-  const sense = result.sense_summary?.trim() || definition || translation;
-  const identityKey = buildLookupIdentityKey(result, targetLang);
-
-  return {
-    id: `w_${now.getTime()}_${result.word.trim().toLowerCase().replace(/\s+/g, '_')}`,
-    term: result.word.trim(),
-    translation: translation || '—',
-    ...(definition ? { definition } : {}),
-    ...(sense ? { sense } : {}),
-    partOfSpeech: normalizePartOfSpeech(entry?.part_of_speech || primaryMeaning?.part_of_speech),
-    example: primaryExample?.sentence ?? '',
-    exampleTranslation: primaryExample?.translation,
-    language: result.language,
-    targetLanguage: targetLang,
-    identityKey,
-    status: 'new',
-    strength: 0,
-    dueInDays: 0,
-    lapses: 0,
-    source,
-    tags: [result.language.toLowerCase()],
-    fsrs: createNewWordCard(now),
-  };
 }

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
 import {
   BookOpen,
   BookText,
@@ -72,12 +72,15 @@ import { SettingsPage, languageLabels } from './pages/settings'
 import {
   DEFAULT_UNIFIED_SETTINGS,
   loadUnifiedSettings,
+  normalizeUnifiedSettings,
   saveUnifiedSettings,
   SETTINGS_STORAGE_KEY,
   type UnifiedSettings,
 } from '@/lib/settings-repository'
 import { useExtensionStorage } from '@/hooks/use-extension-storage'
 import { useVocabulary } from '@/hooks/use-vocabulary'
+import { extensionStorage } from '@/lib/extension-storage'
+import { VOCAB_REVISION_KEY } from '@/lib/revision'
 
 export type PageId =
   | 'overview'
@@ -137,22 +140,81 @@ export function AppShell() {
       window.removeEventListener('popstate', handlePopState)
     }
   }, [])
-  const [words, vocabulary, wordsLoading, wordsError] = useVocabulary()
-  const [settings, setSettings, settingsLoading] = useExtensionStorage<UnifiedSettings>(
+  const shouldLoadVocabulary = page !== 'vocabulary' && page !== 'settings'
+  const [words, vocabulary, wordsLoading, wordsError] = useVocabulary({
+    enabled: shouldLoadVocabulary,
+  })
+  const [storedSettings, setSettings, settingsLoading, settingsError] = useExtensionStorage<UnifiedSettings | null>(
     SETTINGS_STORAGE_KEY,
     DEFAULT_UNIFIED_SETTINGS,
   )
-  const [reviewLogs, , logsLoading] = useExtensionStorage<FSRSReviewLogEntry[]>(REVIEW_LOGS_STORAGE_KEY, [])
+  const settings = useMemo(() => normalizeUnifiedSettings(storedSettings), [storedSettings])
+  const [storedReviewLogs, , logsLoading, logsError] = useExtensionStorage<FSRSReviewLogEntry[] | null>(
+    REVIEW_LOGS_STORAGE_KEY,
+    [],
+  )
+  const reviewLogs = useMemo(
+    () => (Array.isArray(storedReviewLogs) ? storedReviewLogs : []),
+    [storedReviewLogs],
+  )
   const [dailyStats, setDailyStats] = useState<DailyReviewStats[]>([])
-  const [exerciseAttempts, setExerciseAttempts, attemptsLoading] = useExtensionStorage<ExerciseAttemptEntry[]>(
+  const [storedExerciseAttempts, setExerciseAttempts, attemptsLoading, attemptsError] = useExtensionStorage<ExerciseAttemptEntry[] | null>(
     EXERCISE_ATTEMPTS_STORAGE_KEY,
     [],
   )
-  const loading = wordsLoading || settingsLoading || logsLoading || attemptsLoading
+  const exerciseAttempts = useMemo(
+    () => (Array.isArray(storedExerciseAttempts) ? storedExerciseAttempts : []),
+    [storedExerciseAttempts],
+  )
+  const schedulerOptions = useMemo(
+    () => ({
+      desiredRetention: settings.fsrsDesiredRetention,
+      maximumInterval: settings.fsrsMaximumInterval,
+      enableFuzz: settings.fsrsEnableFuzz,
+    }),
+    [settings.fsrsDesiredRetention, settings.fsrsMaximumInterval, settings.fsrsEnableFuzz],
+  )
+  const loading = (shouldLoadVocabulary && wordsLoading) || settingsLoading || logsLoading || attemptsLoading
+  const storageError = settingsError ?? logsError ?? attemptsError
   const dir = isRtlLanguage(settings.learningLanguage) ? 'rtl' : 'ltr'
   const { addWord, updateWord, removeWord, applyReview, undoReview, resetWords, resetAllLearningData, loadDemoWords } = vocabulary
 
-  if (wordsError) {
+  useEffect(() => {
+    void loadUnifiedSettings()
+  }, [])
+
+  useEffect(() => {
+    if (typeof document !== 'undefined') {
+      document.documentElement.setAttribute('dir', dir)
+    }
+  }, [dir])
+
+  // Backfill the capped log list for log changes, and refresh aggregates after
+  // transactional review/reset revisions even if the cache write failed.
+  useEffect(() => {
+    let cancelled = false
+    let generation = 0
+    const refresh = async (backfill: boolean) => {
+      const currentGeneration = ++generation
+      try {
+        if (backfill) await backfillReviewHistoryFromStorage()
+        const rows = await getDailyReviewStats(Number.POSITIVE_INFINITY)
+        if (!cancelled && currentGeneration === generation) setDailyStats(rows)
+      } catch (error) {
+        console.warn('[Vocabuild] Could not load review history.', error)
+      }
+    }
+    void refresh(true)
+    const unsubscribe = extensionStorage.subscribe((changedKey) => {
+      if (changedKey === VOCAB_REVISION_KEY) void refresh(false)
+    })
+    return () => {
+      cancelled = true
+      unsubscribe()
+    }
+  }, [reviewLogs])
+
+  if (shouldLoadVocabulary && wordsError) {
     return (
       <main className="mx-auto max-w-xl p-8">
         <div
@@ -179,34 +241,6 @@ export function AppShell() {
       </main>
     )
   }
-
-  useEffect(() => {
-    void loadUnifiedSettings()
-  }, [])
-
-  useEffect(() => {
-    if (typeof document !== 'undefined') {
-      document.documentElement.setAttribute('dir', dir)
-    }
-  }, [dir])
-
-  // Backfill the capped chrome.storage log list once, then read the daily
-  // aggregates. Re-reads after each review so the overview stays current.
-  useEffect(() => {
-    let cancelled = false
-    void (async () => {
-      try {
-        await backfillReviewHistoryFromStorage()
-        const rows = await getDailyReviewStats()
-        if (!cancelled) setDailyStats(rows)
-      } catch (error) {
-        console.warn('[Vocabuild] Could not load review history.', error)
-      }
-    })()
-    return () => {
-      cancelled = true
-    }
-  }, [reviewLogs])
 
   return (
     <div className="min-h-dvh" dir={dir}>
@@ -271,6 +305,21 @@ export function AppShell() {
         </nav>
 
         <main className="min-w-0 flex-1 p-4 md:p-8">
+          {storageError && !loading && (
+            <div
+              role="alert"
+              className="mb-4 rounded-lg border border-destructive/40 bg-destructive/10 p-4 text-sm"
+            >
+              <p>Some saved data could not be loaded. Your stored data has not been overwritten.</p>
+              <button
+                type="button"
+                className="mt-2 font-medium text-primary underline"
+                onClick={() => window.location.reload()}
+              >
+                Retry
+              </button>
+            </div>
+          )}
           <Suspense
             fallback={
               <p role="status">
@@ -293,10 +342,15 @@ export function AppShell() {
               />
             )}
             {!loading && page === 'vocabulary' && (
-              <VocabularyPage words={words} onUpdate={updateWord} onAdd={addWord} onRemove={removeWord} />
+              <VocabularyPage onUpdate={updateWord} onAdd={addWord} onRemove={removeWord} />
             )}
             {!loading && page === 'review' && (
-              <ReviewPage words={words} onApplyReview={applyReview} onUndoReview={undoReview} />
+              <ReviewPage
+                words={words}
+                onApplyReview={applyReview}
+                onUndoReview={undoReview}
+                schedulerOptions={schedulerOptions}
+              />
             )}
             {!loading && page === 'exercises' && (
               <ExercisesPage
@@ -304,8 +358,13 @@ export function AppShell() {
                 targetLanguage={settings.learningLanguage}
                 onRecordPractice={(entries) =>
                   void setExerciseAttempts((prev) =>
-                    [...entries, ...prev].slice(0, MAX_EXERCISE_ATTEMPTS),
-                  )
+                    [
+                      ...entries,
+                      ...(Array.isArray(prev) ? prev : []),
+                    ].slice(0, MAX_EXERCISE_ATTEMPTS),
+                  ).catch((error) => {
+                    console.warn('[Vocabuild] Could not save exercise attempts.', error)
+                  })
                 }
               />
             )}

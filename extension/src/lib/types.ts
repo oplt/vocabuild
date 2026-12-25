@@ -94,18 +94,12 @@ export interface LookupSuccessResponse extends LookupResult {
   cached: boolean;
 }
 
-export interface LookupFailureResponse {
+interface LookupFailureResponse {
   ok: false;
   error: LookupErrorPayload;
 }
 
 export type LookupResponse = LookupSuccessResponse | LookupFailureResponse;
-
-export interface TestConnectionMessage {
-  type: 'TEST_CONNECTION';
-  /** When omitted, the service worker uses the saved backend URL. */
-  apiBaseUrl?: string;
-}
 
 export type TestConnectionResponse =
   | {
@@ -149,10 +143,6 @@ export interface HistoryEntry {
   result?: LookupResult;
 }
 
-export interface OpenHistoryDrawerMessage {
-  type: 'OPEN_HISTORY_DRAWER';
-}
-
 export type OpenHistoryDrawerResponse =
   | { ok: true }
   | { ok: false; error: LookupErrorPayload };
@@ -175,16 +165,6 @@ export interface VocabToggleMessage {
 export type VocabToggleResponse =
   | { ok: true; saved: boolean; word?: Word }
   | { ok: false; error: string };
-
-export interface SpeakMessage {
-  type: 'SPEAK';
-  text: string;
-  lang?: string;
-}
-
-export interface StopSpeakMessage {
-  type: 'STOP_SPEAK';
-}
 
 export type SpeakResponse =
   | { ok: true }

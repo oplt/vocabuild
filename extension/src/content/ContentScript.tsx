@@ -9,10 +9,10 @@ import { ErrorState } from '../components/ErrorState';
 import { LoadingState } from '../components/LoadingState';
 import { WordCard, WordCardFrame } from '../components/WordCard';
 import { extensionStorage } from '../lib/extension-storage';
-import { buildLookupIdentityKey, lookupResultToWord } from '../lib/fsrs';
+import { buildLookupIdentityKey, lookupResultToWord } from '../lib/word-identity';
 import { loadSettings } from '../lib/settings';
 import { isHostExcluded, loadUnifiedSettings } from '../lib/settings-repository';
-import { VOCAB_REVISION_KEY } from '../lib/vocab-data';
+import { VOCAB_REVISION_KEY } from '../lib/revision';
 import type {
   AnchorRect,
   LookupErrorPayload,
@@ -53,7 +53,7 @@ interface ContentScriptProps {
  * The in-page React tree. It runs inside the card's Shadow DOM and owns the
  * loading → success/error state machine, viewport placement and retry flow.
  */
-export function ContentScript({
+function ContentScript({
   word,
   sentence,
   context,
@@ -223,7 +223,26 @@ export function ContentScript({
   const handleRetry = () => {
     if (retrying) return;
     setRetrying(true);
-    void performLookup(targetLangRef.current);
+    void (async () => {
+      try {
+        const settings = await loadSettings();
+        if (!mountedRef.current) return;
+        targetLangRef.current = settings.targetLang;
+        await performLookup(settings.targetLang);
+      } catch (error) {
+        if (!mountedRef.current) return;
+        console.warn('[Vocabuild] Could not reload lookup settings.', error);
+        setStatus({
+          phase: 'error',
+          targetLang: targetLangRef.current,
+          error: {
+            code: 'unknown',
+            message: 'Could not reload settings. Try again.',
+          },
+        });
+        setRetrying(false);
+      }
+    })();
   };
 
   let card: JSX.Element;
@@ -368,16 +387,47 @@ let lastShownAt = 0;
 let listenersBound = false;
 let lookupEnabled = true;
 let enabledSettingsReady: Promise<void> | null = null;
+let enabledSettingsGeneration = 0;
 
 function ensureEnabledState(): Promise<void> {
   if (!enabledSettingsReady) {
-    enabledSettingsReady = loadUnifiedSettings().then((settings) => {
-      lookupEnabled =
-        settings.enabled &&
-        !isHostExcluded(window.location.hostname, settings.excludedDomains);
-    });
+    const generation = ++enabledSettingsGeneration;
+    const pending = loadUnifiedSettings()
+      .then((settings) => {
+        if (generation !== enabledSettingsGeneration) return;
+        lookupEnabled =
+          settings.enabled &&
+          !isHostExcluded(window.location.hostname, settings.excludedDomains);
+        if (!lookupEnabled) closeActiveCard();
+      })
+      .catch((error: unknown) => {
+        // Keep the last known state, but allow the next selection to retry.
+        if (generation === enabledSettingsGeneration) {
+          console.warn('[Vocabuild] Could not refresh lookup settings.', error);
+        }
+      })
+      .finally(() => {
+        if (generation === enabledSettingsGeneration) {
+          enabledSettingsReady = null;
+        }
+      });
+    enabledSettingsReady = pending;
   }
   return enabledSettingsReady;
+}
+
+function invalidateEnabledState(): Promise<void> {
+  const previous = enabledSettingsReady;
+  const generation = ++enabledSettingsGeneration;
+  const refreshed = (previous ?? Promise.resolve())
+    .catch(() => undefined)
+    .then(() => {
+      if (generation !== enabledSettingsGeneration) return;
+      enabledSettingsReady = null;
+      return ensureEnabledState();
+    });
+  enabledSettingsReady = refreshed;
+  return refreshed;
 }
 
 const HOST_STYLE = [
@@ -551,7 +601,6 @@ function isEventInsideOverlay(event: Event): boolean {
 }
 
 export function lookupSelection(): void {
-  if (!lookupEnabled) return;
   const info = captureSelection();
   const selection = window.getSelection();
   if (!info || !selection || selection.rangeCount === 0) return;
@@ -603,6 +652,10 @@ function bindPageListeners(): void {
   window.addEventListener('pagehide', closeAllOverlays);
 
   chrome.storage.onChanged.addListener((changes, areaName) => {
+    if (areaName === 'local' && changes['vocabuild:settings']) {
+      void invalidateEnabledState();
+      return;
+    }
     if (areaName !== 'sync' || !changes.enabled) return;
     const nextEnabled =
       typeof changes.enabled.newValue === 'boolean' ? changes.enabled.newValue : true;
@@ -610,6 +663,7 @@ function bindPageListeners(): void {
     if (!nextEnabled) {
       closeActiveCard();
     }
+    void invalidateEnabledState();
   });
 }
 

@@ -67,7 +67,7 @@ function getSentenceSegmenter(): Intl.Segmenter | null {
   return sentenceSegmenter;
 }
 
-export function isValidWord(value: string): boolean {
+function isValidWord(value: string): boolean {
   return (
     value.length > 0 &&
     value.length <= MAX_WORD_CHARS &&
@@ -77,7 +77,7 @@ export function isValidWord(value: string): boolean {
 }
 
 /** Collapses HTML whitespace and soft hyphens without touching punctuation. */
-export function normalizeText(text: string): string {
+function normalizeText(text: string): string {
   return text.replace(/\u00AD/g, '').replace(WHITESPACE_RE, ' ').trim();
 }
 

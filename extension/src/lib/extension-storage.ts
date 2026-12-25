@@ -23,7 +23,8 @@ export const extensionStorage = {
     const fullKey = PREFIX + key
     if (area) {
       const result = await area.get(fullKey)
-      return (result[fullKey] as T | undefined) ?? fallback
+      const value = result[fullKey] as T | undefined
+      return value === undefined ? fallback : value
     }
     if (typeof window === 'undefined') return fallback
     const raw = window.localStorage.getItem(fullKey)
@@ -44,6 +45,24 @@ export const extensionStorage = {
     }
     window.localStorage.setItem(fullKey, JSON.stringify(value))
     listeners.forEach((l) => l(key, value))
+  },
+
+  /** Reads the latest value and writes the update as one locked operation when supported. */
+  async update<T>(
+    key: string,
+    fallback: T,
+    updater: (current: T) => T | Promise<T>,
+  ): Promise<T> {
+    const operation = async (): Promise<T> => {
+      const current = await extensionStorage.get(key, fallback)
+      const next = await updater(current)
+      await extensionStorage.set(key, next)
+      return next
+    }
+    if (typeof navigator !== 'undefined' && navigator.locks?.request) {
+      return navigator.locks.request(`${PREFIX}${key}`, operation)
+    }
+    return operation()
   },
 
   async remove(key: string): Promise<void> {

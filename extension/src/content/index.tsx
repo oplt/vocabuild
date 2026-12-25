@@ -31,6 +31,11 @@ function onMouseUp(event: MouseEvent): void {
             document.addEventListener('mouseup', onMouseUp, true);
           }
         });
+    }).catch((error: unknown) => {
+      console.warn('[Vocabuild] Could not read lookup settings.', error);
+      if (!contentLoaded) {
+        document.addEventListener('mouseup', onMouseUp, true);
+      }
     });
   }, 0);
 }

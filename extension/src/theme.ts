@@ -8,7 +8,7 @@ export type TextDirection = 'ltr' | 'rtl';
  * Single source of truth for Vocabuild's visual tokens across Popup, Dashboard,
  * and in-page Content Script overlays.
  */
-export const DESIGN_TOKENS = {
+const DESIGN_TOKENS = {
   primary: {
     main: '#4F46E5',
     hover: '#4338CA',
@@ -69,12 +69,15 @@ export function isRtlLanguage(lang?: string | null): boolean {
   return RTL_LANGS.has(base);
 }
 
-export function resolveThemeMode(mode: ThemeMode): ResolvedThemeMode {
+export function resolveThemeMode(
+  mode: ThemeMode,
+  systemDark = Boolean(
+    typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-color-scheme: dark)').matches,
+  ),
+): ResolvedThemeMode {
   if (mode === 'light' || mode === 'dark') return mode;
-  if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches) {
-    return 'dark';
-  }
-  return 'light';
+  return systemDark ? 'dark' : 'light';
 }
 
 function buildSubtleShadows(mode: ResolvedThemeMode): Shadows {
@@ -237,5 +240,3 @@ export function createAppTheme(
     },
   });
 }
-
-export const theme = createAppTheme(resolveThemeMode('system'));

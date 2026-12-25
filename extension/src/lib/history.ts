@@ -3,7 +3,7 @@ import { isTargetLang } from './settings';
 import type { HistoryEntry, LookupResult, TargetLang } from './types';
 
 export const HISTORY_STORAGE_KEY = 'vocabuild:history';
-export const MAX_HISTORY_ENTRIES = 1000;
+const MAX_HISTORY_ENTRIES = 1000;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -84,7 +84,7 @@ async function saveHistoryEntries(entries: HistoryEntry[]): Promise<void> {
   }
 }
 
-async function backfillHistoryFromCache(): Promise<HistoryEntry[]> {
+async function backfillHistoryFromCache(strict = false): Promise<HistoryEntry[]> {
   try {
     const all = await chrome.storage.local.get(null);
     const now = Date.now();
@@ -114,22 +114,28 @@ async function backfillHistoryFromCache(): Promise<HistoryEntry[]> {
     await saveHistoryEntries(entries);
     return entries;
   } catch (error) {
+    if (strict) throw error;
     console.warn('[Vocabuild] Could not backfill lookup history from cache.', error);
     return [];
   }
 }
 
-export async function loadHistory(): Promise<HistoryEntry[]> {
+async function readHistory(strict: boolean): Promise<HistoryEntry[]> {
   try {
     const stored = await chrome.storage.local.get(HISTORY_STORAGE_KEY);
     if (stored[HISTORY_STORAGE_KEY] === undefined) {
-      return await backfillHistoryFromCache();
+      return await backfillHistoryFromCache(strict);
     }
     return parseHistoryEntries(stored[HISTORY_STORAGE_KEY]);
   } catch (error) {
+    if (strict) throw error;
     console.warn('[Vocabuild] Could not read lookup history.', error);
     return [];
   }
+}
+
+export async function loadHistory(): Promise<HistoryEntry[]> {
+  return readHistory(false);
 }
 
 let writeQueue: Promise<void> = Promise.resolve();
@@ -147,7 +153,13 @@ export function recordHistory(
   if (!trimmedWord) return Promise.resolve();
 
   const nextTask = writeQueue.then(async () => {
-    const current = await loadHistory();
+    let current: HistoryEntry[];
+    try {
+      current = await readHistory(true);
+    } catch (error) {
+      console.warn('[Vocabuild] Could not read lookup history before recording.', error);
+      return;
+    }
     const key = normalizeHistoryWordKey(trimmedWord);
     const nextEntry: HistoryEntry = {
       word: trimmedWord,

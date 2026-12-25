@@ -31,7 +31,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-export async function getGroqApiKey(): Promise<string> {
+async function getGroqApiKey(): Promise<string> {
   const { groq } = await getApiKeys();
   return groq;
 }

@@ -491,7 +491,7 @@ function DiagnosticsRow({ term, value }: { term: string; value: ReactNode }) {
   );
 }
 
-export interface WordContext {
+interface WordContext {
   /** Sentence the word was selected from, in the source language. */
   sentence: string;
   /** Exact surface form selected by the user (e.g. "overweeg"). */

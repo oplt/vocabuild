@@ -1,9 +1,13 @@
-import { isLookupResult } from '../lib/api';
-import { getKeys, lookupDirect } from '../lib/direct';
+import { checkHealth, isLookupResult } from '../lib/api';
+import { lookupDirect } from '../lib/direct';
 import { REVIEW_LOGS_STORAGE_KEY, type FSRSReviewLogEntry } from '../lib/fsrs';
 import { recordHistory } from '../lib/history';
 import { isTargetLang, loadSettings } from '../lib/settings';
 import { loadUnifiedSettings } from '../lib/settings-repository';
+import {
+  backfillReviewHistory,
+  getDailyReviewStats,
+} from '../lib/review-history';
 import { computeLearningStats, toPopupStats } from '../lib/stats';
 import type {
   VocabStatusResponse,
@@ -165,7 +169,9 @@ async function handleLookup(message: Record<string, unknown>): Promise<LookupRes
   const cacheKey = buildCacheKey(parsed.word, parsed.sentence, targetLang);
   const cached = await readCache(cacheKey);
   if (cached) {
-    void recordHistory(parsed.word, targetLang, cached);
+    await recordHistory(parsed.word, targetLang, cached).catch((error: unknown) => {
+      console.warn('[Vocabuild] Could not record cached lookup history.', error);
+    });
     return { ...cached, ok: true, cached: true };
   }
 
@@ -185,8 +191,15 @@ async function handleLookup(message: Record<string, unknown>): Promise<LookupRes
     return { ok: false, error: result.error };
   }
 
-  void writeCache(cacheKey, result.data);
-  void recordHistory(parsed.word, targetLang, result.data);
+  const sideEffects = await Promise.allSettled([
+    writeCache(cacheKey, result.data),
+    recordHistory(parsed.word, targetLang, result.data),
+  ]);
+  for (const sideEffect of sideEffects) {
+    if (sideEffect.status === 'rejected') {
+      console.warn('[Vocabuild] Could not finish lookup side effects.', sideEffect.reason);
+    }
+  }
 
   const response: LookupSuccessResponse = {
     ...result.data,
@@ -197,14 +210,8 @@ async function handleLookup(message: Record<string, unknown>): Promise<LookupRes
 }
 
 async function handleTestConnection(): Promise<TestConnectionResponse> {
-  const { groq } = await getKeys();
-  const res = await fetch('https://api.groq.com/openai/v1/models', {
-    headers: { Authorization: `Bearer ${groq}` },
-    signal: AbortSignal.timeout(8000),
-  });
-  return res.ok
-    ? { ok: true, status: 'ok' }
-    : { ok: false, error: { code: 'groq_auth_failed', message: 'Groq rejected the API key.' } };
+  const settings = await loadSettings();
+  return checkHealth(settings.apiBaseUrl);
 }
 
 async function handleOpenHistoryDrawer(): Promise<OpenHistoryDrawerResponse> {
@@ -322,11 +329,20 @@ async function handleGetStats() {
     words = await listWords();
   } catch (error) {
     console.warn('[Vocabuild] Could not read vocabulary for stats.', error);
+    return { ok: false as const };
   }
   const logs = Array.isArray(stored[logsKey])
     ? (stored[logsKey] as FSRSReviewLogEntry[])
     : [];
-  const stats = computeLearningStats(words, logs, unified.dailyGoal);
+  await backfillReviewHistory(logs);
+  const dailyStats = await getDailyReviewStats(Number.POSITIVE_INFINITY, true);
+  const stats = computeLearningStats(
+    words,
+    logs,
+    unified.dailyGoal,
+    new Date(),
+    dailyStats,
+  );
   return {
     ok: true as const,
     stats: toPopupStats(stats),

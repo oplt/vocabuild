@@ -12,6 +12,7 @@ import {
   REVIEW_LOGS_STORAGE_KEY,
   type ExerciseAttemptEntry,
   type FSRSReviewLogEntry,
+  type FSRSSchedulerOptions,
   type ReviewGrade,
 } from '@/lib/fsrs'
 import { cn } from '@/lib/utils'
@@ -54,6 +55,7 @@ export function ReviewPage({
   words,
   onApplyReview,
   onUndoReview,
+  schedulerOptions,
 }: {
   words: Word[]
   onApplyReview: (update: {
@@ -62,10 +64,11 @@ export function ReviewPage({
     log: FSRSReviewLogEntry
   }) => Promise<Word | null>
   onUndoReview: (reviewId: string) => Promise<Word | null>
+  schedulerOptions?: FSRSSchedulerOptions
 }) {
   const [nowMs, setNowMs] = useState(() => Date.now())
-  const [, setReviewLogs] = useExtensionStorage<FSRSReviewLogEntry[]>(REVIEW_LOGS_STORAGE_KEY, [])
-  const [, setExerciseAttempts] = useExtensionStorage<ExerciseAttemptEntry[]>(EXERCISE_ATTEMPTS_STORAGE_KEY, [])
+  const [, setReviewLogs] = useExtensionStorage<FSRSReviewLogEntry[] | null>(REVIEW_LOGS_STORAGE_KEY, [])
+  const [, setExerciseAttempts] = useExtensionStorage<ExerciseAttemptEntry[] | null>(EXERCISE_ATTEMPTS_STORAGE_KEY, [])
   const cardShownAtRef = useRef(Date.now())
   const gradingRef = useRef(false)
   const lastGradeAtRef = useRef(0)
@@ -103,7 +106,10 @@ export function ReviewPage({
     clozeLockRef.current = null
   }, [currentId])
   const done = index >= queue.length || !current
-  const schedule = current ? previewSchedule(current) : null
+  const schedule = useMemo(
+    () => (current ? previewSchedule(current, new Date(nowMs), schedulerOptions) : null),
+    [current, nowMs, schedulerOptions],
+  )
 
   const next = async (grade: ReviewGrade) => {
     if (!current || gradingRef.current) return
@@ -114,7 +120,13 @@ export function ReviewPage({
     try {
       const now = new Date()
       const durationMs = Math.min(300_000, Math.max(0, now.getTime() - cardShownAtRef.current))
-      const { updatedWord, reviewLog } = gradeWordWithFSRS(current, grade, now, durationMs)
+      const { updatedWord, reviewLog } = gradeWordWithFSRS(
+        current,
+        grade,
+        now,
+        durationMs,
+        schedulerOptions,
+      )
       const saved = await onApplyReview({
         word: updatedWord,
         previousWord: current,
@@ -128,7 +140,9 @@ export function ReviewPage({
       // The capped list is only a recent-history cache; the transactional event
       // and the daily aggregate live in IndexedDB.
       try {
-        await setReviewLogs((prev) => [reviewLog, ...prev].slice(0, MAX_REVIEW_LOGS))
+        await setReviewLogs((prev) =>
+          [reviewLog, ...(Array.isArray(prev) ? prev : [])].slice(0, MAX_REVIEW_LOGS),
+        )
       } catch (cacheError) {
         console.warn('[Vocabuild] Could not update the recent review log cache.', cacheError)
       }
@@ -162,7 +176,9 @@ export function ReviewPage({
         return
       }
       try {
-        await setReviewLogs((prev) => prev.filter((entry) => entry.id !== reviewId))
+        await setReviewLogs((prev) =>
+          (Array.isArray(prev) ? prev : []).filter((entry) => entry.id !== reviewId),
+        )
       } catch (cacheError) {
         console.warn('[Vocabuild] Could not update the recent review log cache.', cacheError)
       }
@@ -208,7 +224,9 @@ export function ReviewPage({
       durationMs,
       attemptedAt: now.toISOString(),
     }
-    setExerciseAttempts((prev) => [attempt, ...prev].slice(0, MAX_EXERCISE_ATTEMPTS)).catch((attemptError) => {
+    setExerciseAttempts((prev) =>
+      [attempt, ...(Array.isArray(prev) ? prev : [])].slice(0, MAX_EXERCISE_ATTEMPTS),
+    ).catch((attemptError) => {
       console.warn('[Vocabuild] Could not store the exercise attempt.', attemptError)
     })
     setChecked(ok)

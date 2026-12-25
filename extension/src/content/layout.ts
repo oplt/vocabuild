@@ -1,10 +1,10 @@
 import type { AnchorRect } from '../lib/types';
 
-export const CARD_MAX_WIDTH = 360;
-export const CARD_MARGIN = 12;
-export const CARD_ANCHOR_GAP = 10;
-export const MIN_PARTIAL_SIDE_SPACE = 140;
-export const ESTIMATED_CARD_HEIGHT = 420;
+const CARD_MAX_WIDTH = 360;
+const CARD_MARGIN = 12;
+const CARD_ANCHOR_GAP = 10;
+const MIN_PARTIAL_SIDE_SPACE = 140;
+const ESTIMATED_CARD_HEIGHT = 420;
 
 export interface CardLayout {
   left: number;

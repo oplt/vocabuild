@@ -2,9 +2,9 @@ import { getWordDueInDays, isWordDue } from './fsrs';
 import { getApiKeys } from './settings-repository';
 import type { Word } from './vocab-data';
 
-export type StoryExerciseType = 'comprehension' | 'grammar';
+type StoryExerciseType = 'comprehension' | 'grammar';
 
-export interface StoryExercise {
+interface StoryExercise {
   id: string;
   type: StoryExerciseType;
   question: string;
@@ -103,7 +103,7 @@ export function selectDueVocabulary(
 /**
  * Step 2: Determine target CEFR level from user preferences (never inferred from word count/strength).
  */
-export function determineTargetLevel(
+function determineTargetLevel(
   preferredLevel?: string,
 ): string {
   if (
@@ -225,7 +225,7 @@ function matchesSingleWord(
  * Step 4: Validate that target vocabulary appears in the generated story
  * using bounded inflectional forms and Dutch separable-verb matching.
  */
-export function validateTargetWordCoverage(
+function validateTargetWordCoverage(
   paragraphs: string[],
   targetWords: string[],
 ): { coveredWords: string[]; missingWords: string[]; coverageRate: number } {
@@ -465,22 +465,42 @@ Write a coherent, engaging short story (3-5 paragraphs, ~180-300 words) in ${lan
 Also create exactly 4 multiple-choice exercises (2 with type "comprehension" testing story meaning, and 2 with type "grammar" testing word usage/grammar from the story).
 Each exercise must have 4 options and a valid 0-based answerIndex (0-3) plus a concise explanation in English.`;
 
-  const raw = await requestStoryFromGroq(apiKey, systemPrompt, {
+  let raw = await requestStoryFromGroq(apiKey, systemPrompt, {
     targetLanguage: langName,
     level,
     targetWords: selected.map((w) => ({ term: w.term, translation: w.translation, pos: w.partOfSpeech })),
   });
 
-  const coverage = validateTargetWordCoverage(raw.paragraphs, targetTerms);
+  let coverage = validateTargetWordCoverage(raw.paragraphs, targetTerms);
 
-  const exercises: StoryExercise[] = (raw.exercises ?? []).slice(0, 6).map((ex, idx) => ({
-    id: `ex_${idx + 1}`,
-    type: ex.type === 'grammar' ? 'grammar' : 'comprehension',
-    question: ex.question,
-    options: ex.options.slice(0, 4),
-    answerIndex: Math.min(Math.max(0, ex.answerIndex), Math.max(0, ex.options.length - 1)),
-    explanation: ex.explanation,
-  }));
+  if (coverage.coverageRate < 80) {
+    const revised = await requestStoryFromGroq(apiKey, systemPrompt, {
+      targetLanguage: langName,
+      level,
+      targetWords: selected.map((w) => ({ term: w.term, translation: w.translation, pos: w.partOfSpeech })),
+      previousStory: raw,
+      missingWords: coverage.missingWords,
+      revisionInstruction: `Revise the story to include the missing target words: ${coverage.missingWords.join(', ')}.`,
+    });
+    const revisedCoverage = validateTargetWordCoverage(revised.paragraphs, targetTerms);
+    if (revisedCoverage.coverageRate > coverage.coverageRate) {
+      raw = revised;
+      coverage = revisedCoverage;
+    }
+  }
+
+  const exercises: StoryExercise[] = (raw.exercises ?? []).slice(0, 6).map((ex, idx) => {
+    const options = ex.options.slice(0, 4);
+    const requestedIndex = Number.isFinite(ex.answerIndex) ? Math.trunc(ex.answerIndex) : 0;
+    return {
+      id: `ex_${idx + 1}`,
+      type: ex.type === 'grammar' ? 'grammar' : 'comprehension',
+      question: ex.question,
+      options,
+      answerIndex: Math.min(Math.max(0, requestedIndex), Math.max(0, options.length - 1)),
+      explanation: ex.explanation,
+    };
+  });
 
   return {
     id: `story_${dateKey}_${Date.now()}`,

@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { CheckCircle2, RefreshCw, Sparkles, Volume2, XCircle } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { useExtensionStorage } from '@/hooks/use-extension-storage'
@@ -34,6 +34,12 @@ function speakText(text: string, lang?: string) {
   }
 }
 
+function normalizeStories(value: unknown): Record<string, GeneratedStory> {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, GeneratedStory>)
+    : {}
+}
+
 export function StoryPage({
   words,
   targetLanguage,
@@ -44,10 +50,11 @@ export function StoryPage({
   level: string
 }) {
   const todayKey = getLocalDateKey()
-  const [stories, setStories, storiesLoading] = useExtensionStorage<Record<string, GeneratedStory>>(
+  const [storedStories, setStories, storiesLoading] = useExtensionStorage<Record<string, GeneratedStory> | null>(
     DAILY_STORIES_STORAGE_KEY,
     {},
   )
+  const stories = useMemo(() => normalizeStories(storedStories), [storedStories])
   const [, setExerciseAttempts] = useExtensionStorage<ExerciseAttemptEntry[]>(
     EXERCISE_ATTEMPTS_STORAGE_KEY,
     [],
@@ -73,7 +80,7 @@ export function StoryPage({
         targetLanguage,
         preferredLevel: level,
       })
-      await setStories((prev) => ({ ...prev, [todayKey]: next }))
+      await setStories((prev) => ({ ...normalizeStories(prev), [todayKey]: next }))
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not generate daily story.')
     } finally {
@@ -309,7 +316,11 @@ export function StoryPage({
                           durationMs: perExMs,
                           attemptedAt: now.toISOString(),
                         }))
-                        void setExerciseAttempts((prev) => [...entries, ...prev].slice(0, MAX_EXERCISE_ATTEMPTS))
+                        void setExerciseAttempts((prev) =>
+                          [...entries, ...(Array.isArray(prev) ? prev : [])].slice(0, MAX_EXERCISE_ATTEMPTS),
+                        ).catch((error) => {
+                          console.warn('[Vocabuild] Could not save exercise attempts.', error)
+                        })
                         setSubmitted(true)
                       }}
                       disabled={Object.keys(answers).length < story.exercises.length}

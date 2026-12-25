@@ -48,8 +48,10 @@ export function HistoryOverlay({
 
   useEffect(() => {
     let active = true;
+    let generation = 0;
+    const initialGeneration = generation;
     void loadHistory().then((items) => {
-      if (!active) return;
+      if (!active || initialGeneration !== generation) return;
       setEntries(items);
       setLoading(false);
     });
@@ -59,8 +61,10 @@ export function HistoryOverlay({
       areaName: string,
     ) => {
       if (areaName !== 'local' || !(HISTORY_STORAGE_KEY in changes)) return;
+      generation += 1;
       const next = parseHistoryEntries(changes[HISTORY_STORAGE_KEY]?.newValue);
       setEntries(next);
+      setLoading(false);
       setSelectedKey((prev) =>
         prev && next.some((item) => normalizeHistoryWordKey(item.word) === prev)
           ? prev

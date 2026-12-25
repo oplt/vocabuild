@@ -1,11 +1,11 @@
-import { useMemo, useState } from 'react'
+import { useState } from 'react'
 import { Check, ChevronLeft, ChevronRight, Download, Pencil, Plus, Search, Trash2, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { buildLookupIdentityKey, createNewWordCard, getWordDueInDays, getWordIdentityKey, isWordDue, lookupResultToWord } from '@/lib/fsrs'
+import { buildLookupIdentityKey, createNewWordCard, getWordDueInDays, lookupResultToWord } from '@/lib/fsrs'
 import { loadHistory } from '@/lib/history'
 import { cn } from '@/lib/utils'
 import type { Word, WordStatus } from '@/lib/vocab-data'
-import { useWordSearch } from '@/hooks/use-word-search'
+import { useVocabularyPage } from '@/hooks/use-vocabulary-page'
 import { PageHeader, StatusBadge } from '../primitives'
 
 const filters: ('all' | WordStatus | 'due')[] = ['all', 'due', 'new', 'learning', 'mastered']
@@ -15,15 +15,13 @@ const inputClass =
   'h-9 w-full rounded-md border bg-input/20 px-3 text-sm placeholder:text-muted-foreground focus-visible:outline-2 focus-visible:outline-ring'
 
 export function VocabularyPage({
-  words: _words,
   onUpdate,
   onAdd,
   onRemove,
 }: {
-  words: Word[]
-  onUpdate: (w: Word) => void
-  onAdd: (w: Word) => void
-  onRemove: (id: string) => void
+  onUpdate: (w: Word) => void | Promise<unknown>
+  onAdd: (w: Word) => void | Promise<unknown>
+  onRemove: (id: string) => void | Promise<unknown>
 }) {
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<(typeof filters)[number]>('all')
@@ -35,28 +33,28 @@ export function VocabularyPage({
   const [newTranslation, setNewTranslation] = useState('')
   const [importStatus, setImportStatus] = useState<string | null>(null)
 
-  // Use the full words prop for tag extraction and import functionality
-  const tags = useMemo(() => Array.from(new Set(_words.flatMap((w) => w.tags))).sort(), [_words])
-
-  // Use the search hook for paginated, filtered results
-  const { words, total, isLoading } = useWordSearch({
+  const {
+    words,
+    total,
+    tags,
+    identityKeys,
+    isLoading,
+    error,
+    refresh,
+  } = useVocabularyPage({
     query,
-    status: filter === 'due' ? undefined : filter,
+    status: filter === 'due' ? 'all' : filter,
     tag,
+    due: filter === 'due',
     page,
     pageSize: PAGE_SIZE,
   })
-
-  // For "due" filter, we need to filter in memory since it's not a status
-  const visible = filter === 'due'
-    ? words.filter((w) => isWordDue(w))
-    : words
 
   const totalPages = Math.ceil(total / PAGE_SIZE)
 
   const importFromHistory = async () => {
     const entries = await loadHistory()
-    const existing = new Set(_words.map((w) => getWordIdentityKey(w)))
+    const existing = new Set(identityKeys)
     let added = 0
     for (const entry of entries) {
       if (!entry.result) continue
@@ -128,6 +126,12 @@ export function VocabularyPage({
       </PageHeader>
       {importStatus && (
         <p role="status" className="mb-3 text-xs text-muted-foreground">{importStatus}</p>
+      )}
+      {error && (
+        <div role="alert" className="mb-3 flex items-center justify-between gap-3 rounded-md border border-destructive/50 p-3 text-sm">
+          <span>Vocabulary could not be loaded.</span>
+          <Button variant="outline" size="sm" onClick={() => void refresh()}>Retry</Button>
+        </div>
       )}
 
       <form onSubmit={handleAdd} className="mb-4 flex flex-col gap-2 rounded-lg border bg-card p-3 sm:flex-row">
@@ -209,7 +213,7 @@ export function VocabularyPage({
                   Loading...
                 </td>
               </tr>
-            ) : visible.map((w) => {
+            ) : words.map((w) => {
               const editing = editingId === w.id && draft
               return (
                 <tr key={w.id} className="align-middle hover:bg-secondary/50">
@@ -279,7 +283,7 @@ export function VocabularyPage({
                 </tr>
               )
             })}
-            {!isLoading && visible.length === 0 && (
+            {!isLoading && words.length === 0 && (
               <tr>
                 <td colSpan={7} className="px-4 py-10 text-center text-sm text-muted-foreground">No words match these filters.</td>
               </tr>

@@ -74,14 +74,39 @@ export function Popup() {
     const [view, setView] = useState<'home' | 'settings'>('home');
 
     useEffect(() => {
-        void Promise.all([loadSettings(), getKeys(), loadStats()]).then(([settings, keys, s]) => {
-            setLang(settings.targetLang);
-            setEnabled(settings.enabled);
-            setGroq(keys.groq);
-            setGoogle(keys.google);
-            setStats(s);
+        let cancelled = false;
+        void (async () => {
+            const [settingsResult, keysResult, statsResult] = await Promise.allSettled([
+                loadSettings(),
+                getKeys(),
+                loadStats(),
+            ]);
+            if (cancelled) return;
+            if (settingsResult.status === 'fulfilled') {
+                setLang(settingsResult.value.targetLang);
+                setEnabled(settingsResult.value.enabled);
+            }
+            if (keysResult.status === 'fulfilled') {
+                setGroq(keysResult.value.groq);
+                setGoogle(keysResult.value.google);
+            }
+            if (statsResult.status === 'fulfilled') {
+                setStats(statsResult.value);
+            }
+            if (settingsResult.status === 'rejected' || keysResult.status === 'rejected') {
+                setResult({
+                    ok: false,
+                    error: {
+                        code: 'unknown',
+                        message: 'Could not load saved settings. Reopen and try again.',
+                    },
+                });
+            }
             setBusy(false);
-        });
+        })();
+        return () => {
+            cancelled = true;
+        };
     }, []);
 
     const showError = (message: string) =>
@@ -351,7 +376,7 @@ export function Popup() {
 
             {result && (
                 <Alert severity={result.ok ? 'success' : 'error'} onClose={() => setResult(null)}>
-                    {result.ok ? 'Saved. Groq accepted your key.' : result.error.message}
+                    {result.ok ? 'Saved. Connection succeeded.' : result.error.message}
                 </Alert>
             )}
         </Box>
@@ -402,5 +427,3 @@ function NavRow({icon, label, onClick}: { icon: ReactNode; label: string; onClic
         </ButtonBase>
     );
 }
-
-export default Popup;

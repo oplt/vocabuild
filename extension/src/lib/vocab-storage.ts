@@ -5,6 +5,7 @@ import {
     buildWordIdentityKey,
     EXERCISE_ATTEMPTS_STORAGE_KEY,
     getWordIdentityKey,
+    isWordDue,
     normalizeWord,
     REVIEW_LOGS_STORAGE_KEY,
     type FSRSReviewLogEntry,
@@ -15,15 +16,16 @@ import {
     getLocalDatabase,
     removeDailyReview,
     toReviewRow,
+    type ReviewRow,
     type WordRow,
 } from './local-database';
 import {BACKFILL_MARKER, ensureReviewHistoryReady} from './review-history';
 import {
-    VOCAB_REVISION_KEY,
     type SerializedFSRSCard,
     type Word,
     type WordStatus,
 } from './vocab-data';
+import { VOCAB_REVISION_KEY } from './revision';
 
 const LEGACY_WORDS_KEY = 'words';
 const LEGACY_MIGRATION_MARKER = 'legacy-words-migrated';
@@ -131,6 +133,12 @@ function parseSerializedCard(value: unknown): SerializedFSRSCard | null | undefi
         reps === null ||
         lapses === null ||
         state === null ||
+        stability < 0 ||
+        difficulty < 0 ||
+        scheduledDays < 0 ||
+        learningSteps < 0 ||
+        reps < 0 ||
+        lapses < 0 ||
         !Number.isInteger(state) ||
         state < 0 ||
         state > 3
@@ -412,8 +420,29 @@ async function migrateLegacyWords(): Promise<void> {
         }
 
         if (records.length > 0) {
-            await db.words.bulkPut(records);
-            migrated = records.length;
+            const existingRows = await db.words.bulkGet(
+                records.map((record) => record.id),
+            );
+            const existingIds = new Set(
+                existingRows.flatMap((row) => (row ? [row.id] : [])),
+            );
+            const existingIdentityRows = await db.words
+                .where('identityKey')
+                .anyOf(records.map((record) => record.identityKey))
+                .toArray();
+            const existingIdentities = new Set(
+                existingIdentityRows.map((row) => row.identityKey),
+            );
+            const recordsToAdd = records.filter(
+                (record) =>
+                    !existingIds.has(record.id) &&
+                    !existingIdentities.has(record.identityKey),
+            );
+
+            if (recordsToAdd.length > 0) {
+                await db.words.bulkAdd(recordsToAdd);
+                migrated = recordsToAdd.length;
+            }
         }
         await db.meta.put({key: LEGACY_MIGRATION_MARKER, value: now});
     });
@@ -442,13 +471,19 @@ function ensureMigrated(): Promise<void> {
 export async function listWords(): Promise<Word[]> {
     await ensureMigrated();
     const db = getDatabase();
-    const rows = await db.words.orderBy('createdAt').reverse().toArray();
+    const rows = await db.words.orderBy('[createdAt+id]').reverse().toArray();
     return rows.map((row) => normalizeWord(toPublicWord(row)));
+}
+
+export interface WordPageCursor {
+    createdAt: number;
+    id: string;
 }
 
 export async function listWordsPage(
     page = 0,
     pageSize = 100,
+    cursor?: WordPageCursor,
 ): Promise<Word[]> {
     await ensureMigrated();
 
@@ -462,22 +497,42 @@ export async function listWordsPage(
     const offset =
         Math.max(0, Math.floor(page)) * limit;
 
-    const rows = await db.words
-        .orderBy('createdAt')
-        .reverse()
-        .offset(offset)
-        .limit(limit)
-        .toArray();
+    if (
+        cursor &&
+        (!Number.isFinite(cursor.createdAt) || typeof cursor.id !== 'string')
+    ) {
+        throw new Error('Invalid vocabulary cursor.');
+    }
+
+    const rows = cursor
+        ? await db.words
+              .where('[createdAt+id]')
+              .below([cursor.createdAt, cursor.id])
+              .reverse()
+              .limit(limit)
+              .toArray()
+        : await db.words
+              .orderBy('[createdAt+id]')
+              .reverse()
+              .offset(offset)
+              .limit(limit)
+              .toArray();
 
     return rows.map((row) =>
         normalizeWord(toPublicWord(row)),
     );
 }
 
+export async function countWords(): Promise<number> {
+    await ensureMigrated();
+    return getDatabase().words.count();
+}
+
 export interface SearchWordsOptions {
     query?: string;
     status?: WordStatus;
     tag?: string;
+    due?: boolean;
     page?: number;
     pageSize?: number;
 }
@@ -491,6 +546,7 @@ export async function searchWords(
         query = '',
         status,
         tag,
+        due = false,
         page = 0,
         pageSize = 100,
     } = options;
@@ -508,8 +564,9 @@ export async function searchWords(
     }
 
     const allRows = await collection.toArray();
+    const now = new Date();
 
-    // Filter by query and tag in memory (IndexedDB doesn't support multi-field search efficiently)
+    // Filter in memory because IndexedDB cannot combine these predicates efficiently.
     const filtered = allRows.filter((row) => {
         const matchesQuery =
             !lowerQuery ||
@@ -517,12 +574,13 @@ export async function searchWords(
             row.translation.toLowerCase().includes(lowerQuery);
 
         const matchesTag = !tag || row.tags.includes(tag);
+        const matchesDue = !due || isWordDue(row, now);
 
-        return matchesQuery && matchesTag;
+        return matchesQuery && matchesTag && matchesDue;
     });
 
-    // Sort by createdAt descending
-    filtered.sort((a, b) => b.createdAt - a.createdAt);
+    // Match the repository's deterministic newest-first cursor order.
+    filtered.sort((a, b) => b.createdAt - a.createdAt || b.id.localeCompare(a.id));
 
     const total = filtered.length;
     const pageRows = filtered.slice(offset, offset + limit);
@@ -532,6 +590,28 @@ export async function searchWords(
             normalizeWord(toPublicWord(row)),
         ),
         total,
+    };
+}
+
+export interface VocabularyMetadata {
+    tags: string[];
+    identityKeys: string[];
+}
+
+/** Collects only the fields needed for tag filters and import de-duplication. */
+export async function getVocabularyMetadata(): Promise<VocabularyMetadata> {
+    await ensureMigrated();
+    const tags = new Set<string>();
+    const identityKeys = new Set<string>();
+
+    await getDatabase().words.toCollection().each((row) => {
+        for (const tag of row.tags) tags.add(tag);
+        if (row.identityKey) identityKeys.add(row.identityKey);
+    });
+
+    return {
+        tags: [...tags].sort(),
+        identityKeys: [...identityKeys],
     };
 }
 
@@ -783,28 +863,55 @@ export async function resetAllLearningData(): Promise<void> {
     await ensureReviewHistoryReady();
 
     const db = getDatabase();
-
-    await db.transaction(
-        'rw',
-        db.words,
-        db.reviews,
-        db.daily,
-        db.meta,
-        async () => {
-            await db.words.clear();
-            await db.reviews.clear();
-            await db.daily.clear();
-
-            // Prevent obsolete cached logs from being reimported.
-            await db.meta.put({
-                key: BACKFILL_MARKER,
-                value: true,
-            });
-        },
+    const reviewLogs = await extensionStorage.get<unknown>(
+        REVIEW_LOGS_STORAGE_KEY,
+        undefined,
     );
+    const exerciseAttempts = await extensionStorage.get<unknown>(
+        EXERCISE_ATTEMPTS_STORAGE_KEY,
+        undefined,
+    );
+    const snapshots = [
+        [REVIEW_LOGS_STORAGE_KEY, reviewLogs],
+        [EXERCISE_ATTEMPTS_STORAGE_KEY, exerciseAttempts],
+    ] as const;
 
-    await extensionStorage.remove(REVIEW_LOGS_STORAGE_KEY);
-    await extensionStorage.remove(EXERCISE_ATTEMPTS_STORAGE_KEY);
+    try {
+        await extensionStorage.remove(REVIEW_LOGS_STORAGE_KEY);
+        await extensionStorage.remove(EXERCISE_ATTEMPTS_STORAGE_KEY);
+
+        await db.transaction(
+            'rw',
+            db.words,
+            db.reviews,
+            db.daily,
+            db.meta,
+            async () => {
+                await db.words.clear();
+                await db.reviews.clear();
+                await db.daily.clear();
+
+                // Prevent obsolete cached logs from being reimported.
+                await db.meta.put({
+                    key: BACKFILL_MARKER,
+                    value: true,
+                });
+            },
+        );
+    } catch (error) {
+        for (const [key, value] of snapshots) {
+            try {
+                if (value === undefined) await extensionStorage.remove(key);
+                else await extensionStorage.set(key, value);
+            } catch (rollbackError) {
+                console.warn(
+                    `[Vocabuild] Could not restore ${key} after reset failure.`,
+                    rollbackError,
+                );
+            }
+        }
+        throw error;
+    }
 
     await notifyVocabularyChange();
 }
@@ -877,6 +984,41 @@ export interface ReviewUpdate {
     log: FSRSReviewLogEntry;
 }
 
+function stableStringify(value: unknown): string {
+    if (value === undefined) return 'undefined';
+    if (value === null || typeof value !== 'object') {
+        return JSON.stringify(value) ?? 'null';
+    }
+    if (Array.isArray(value)) {
+        return `[${value.map((item) => stableStringify(item)).join(',')}]`;
+    }
+    const entries = Object.entries(value as Record<string, unknown>)
+        .filter(([, entry]) => entry !== undefined)
+        .sort(([left], [right]) => left.localeCompare(right))
+        .map(([key, entry]) => `${JSON.stringify(key)}:${stableStringify(entry)}`);
+    return `{${entries.join(',')}}`;
+}
+
+function isSameReviewEvent(existing: ReviewRow, incoming: ReviewRow): boolean {
+    return (
+        existing.id === incoming.id &&
+        existing.wordId === incoming.wordId &&
+        existing.term === incoming.term &&
+        existing.rating === incoming.rating &&
+        existing.state === incoming.state &&
+        existing.due === incoming.due &&
+        existing.stability === incoming.stability &&
+        existing.difficulty === incoming.difficulty &&
+        existing.scheduledDays === incoming.scheduledDays &&
+        existing.reviewedAt === incoming.reviewedAt &&
+        existing.reviewedAtMs === incoming.reviewedAtMs &&
+        existing.day === incoming.day &&
+        existing.durationMs === incoming.durationMs &&
+        stableStringify(existing.previousWord ?? null) ===
+            stableStringify(incoming.previousWord ?? null)
+    );
+}
+
 /**
  * Applies one review atomically: the updated card, the review event and its
  * daily aggregate are written in a single IndexedDB transaction, so storage
@@ -933,11 +1075,7 @@ export async function applyReview(
             const existingReview = await db.reviews.get(row.id);
 
             if (existingReview) {
-                if (
-                    existingReview.wordId !== word.id ||
-                    existingReview.rating !== row.rating ||
-                    existingReview.reviewedAtMs !== row.reviewedAtMs
-                ) {
+                if (!isSameReviewEvent(existingReview, row)) {
                     throw new Error('Review ID collision.');
                 }
 
@@ -945,8 +1083,8 @@ export async function applyReview(
             }
 
             if (
-                JSON.stringify(existing.fsrs ?? null) !==
-                JSON.stringify(previousWord.fsrs ?? null)
+                stableStringify(existing.fsrs ?? null) !==
+                stableStringify(previousWord.fsrs ?? null)
             ) {
                 throw new Error(
                     'This card has changed. Refresh and retry.',

@@ -1,37 +1,43 @@
-import { useCallback, useEffect } from 'react'
+import { useCallback, useEffect, useRef } from 'react'
 import useSWR from 'swr'
 import { extensionStorage } from '@/lib/extension-storage'
 
 export function useExtensionStorage<T>(key: string, fallback: T) {
-  const { data, isLoading, mutate } = useSWR<T>(
+  // Callers often pass an inline array/object fallback. Keep the initial value
+  // per key so those values do not retrigger effects on every render.
+  const fallbackRef = useRef<{ key: string; value: T }>({ key, value: fallback })
+  if (fallbackRef.current.key !== key) {
+    fallbackRef.current = { key, value: fallback }
+  }
+  const fallbackValue = fallbackRef.current.value
+
+  const { data, error, isLoading, mutate } = useSWR<T>(
     ['extension-storage', key],
-    () => extensionStorage.get(key, fallback),
+    () => extensionStorage.get(key, fallbackRef.current.value),
     { revalidateOnFocus: false, revalidateOnReconnect: false },
   )
 
   useEffect(
     () =>
       extensionStorage.subscribe((changedKey, value) => {
-        if (changedKey === key) mutate((value as T | undefined) ?? fallback, { revalidate: false })
+        if (changedKey !== key) return
+        const nextValue = value === undefined ? fallbackRef.current.value : (value as T)
+        void mutate(nextValue, { revalidate: false })
       }),
-    // fallback is a static seed; re-subscribing on identity changes is unnecessary
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [key, mutate],
   )
 
   const setValue = useCallback(
     (next: T | ((prev: T) => T)) =>
       mutate(
-        async (current) => {
-          const resolved = typeof next === 'function' ? (next as (prev: T) => T)(current ?? fallback) : next
-          await extensionStorage.set(key, resolved)
-          return resolved
-        },
+        () =>
+          extensionStorage.update(key, fallbackRef.current.value, (current) =>
+            typeof next === 'function' ? (next as (prev: T) => T)(current) : next,
+          ),
         { revalidate: false },
       ),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [key, mutate],
   )
 
-  return [data ?? fallback, setValue, isLoading] as const
+  return [data === undefined ? fallbackValue : data, setValue, isLoading, error] as const
 }

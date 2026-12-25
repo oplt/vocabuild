@@ -13,7 +13,7 @@ export const EXERCISE_TYPES = [
 
 export type ExerciseType = (typeof EXERCISE_TYPES)[number];
 
-export interface ExerciseExample {
+interface ExerciseExample {
   sentence: string;
   translation?: string;
 }
@@ -71,7 +71,7 @@ export interface ListeningSpellingExercise {
   example: string;
 }
 
-export interface SynonymMatchItem {
+interface SynonymMatchItem {
   id: string;
   term: string;
   meaning: string;
@@ -280,14 +280,7 @@ export function answerMatches(expected: string, actual: string): boolean {
     .filter(Boolean);
 
   for (const candidate of candidates) {
-    if (candidate === user) return true;
-    if (
-      candidate.length >= 3 &&
-      user.length >= 3 &&
-      (candidate.includes(user) || user.includes(candidate))
-    ) {
-      return true;
-    }
+    if (candidate === user || formsOverlap(candidate, user)) return true;
   }
   return false;
 }
@@ -316,6 +309,44 @@ const STEM_SUFFIXES = [
   't',
 ] as const;
 
+function foldWord(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLocaleLowerCase();
+}
+
+function wordForms(value: string): Set<string> {
+  const folded = foldWord(value);
+  const forms = new Set<string>();
+  const add = (base: string) => {
+    if (base.length < 3) return;
+    forms.add(base);
+    if (/([bcdfghjklmnpqrstvwxz])\1$/i.test(base)) {
+      forms.add(base.slice(0, -1));
+    }
+    const collapsed = base.replace(/([aeiou])\1+/gi, '$1');
+    if (collapsed !== base && collapsed.length >= 3) forms.add(collapsed);
+  };
+
+  add(folded);
+  for (const suffix of STEM_SUFFIXES) {
+    if (folded.endsWith(suffix) && folded.length - suffix.length >= 3) {
+      add(folded.slice(0, -suffix.length));
+    }
+  }
+  return forms;
+}
+
+function formsOverlap(left: string, right: string): boolean {
+  if (left.includes(' ') || right.includes(' ')) return false;
+  const rightForms = wordForms(right);
+  for (const form of wordForms(left)) {
+    if (rightForms.has(form)) return true;
+  }
+  return false;
+}
+
 /**
  * Finds a term in a sentence. Exact matches win; for single words, common
  * inflected/stem forms are accepted within a small trailing window.
@@ -333,36 +364,13 @@ export function findTermMatch(text: string, term: string): TermMatch | null {
 
   if (/\s/.test(cleanTerm)) return null;
 
-  const lower = cleanTerm.toLocaleLowerCase();
-  const candidates = new Set<string>();
-  const addCandidate = (base: string) => {
-    if (base.length < 3) return;
-    candidates.add(base);
-    if (/([bcdfghjklmnpqrstvwxz])\1$/i.test(base)) {
-      candidates.add(base.slice(0, -1));
-    }
-    const collapsed = base.replace(/([aeiou])\1+/gi, '$1');
-    if (collapsed !== base && collapsed.length >= 3) {
-      candidates.add(collapsed);
-    }
-  };
-
-  addCandidate(lower);
-  for (const suffix of STEM_SUFFIXES) {
-    if (lower.endsWith(suffix) && lower.length - suffix.length >= 3) {
-      addCandidate(lower.slice(0, -suffix.length));
-    }
-  }
-
-  const ordered = [...candidates].sort((a, b) => b.length - a.length);
-  for (const candidate of ordered) {
-    const pattern = new RegExp(
-      `(?<![\\p{L}])${escapeRegExp(candidate)}[\\p{L}]{0,5}(?![\\p{L}])`,
-      'iu',
-    );
-    const match = pattern.exec(text);
-    if (match && match.index !== undefined) {
-      return { start: match.index, end: match.index + match[0].length, matched: match[0] };
+  const wordPattern = /[\p{L}\p{N}]+(?:['’-][\p{L}\p{N}]+)*/gu;
+  for (const match of text.matchAll(wordPattern)) {
+    const index = match.index;
+    if (index === undefined) continue;
+    const matched = match[0];
+    if (formsOverlap(matched, cleanTerm)) {
+      return {start: index, end: index + matched.length, matched};
     }
   }
 
