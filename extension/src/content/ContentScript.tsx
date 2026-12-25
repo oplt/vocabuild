@@ -1,13 +1,17 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import createCache from '@emotion/cache';
 import { CacheProvider } from '@emotion/react';
-import { Box, ThemeProvider } from '@mui/material';
+import { Box } from '@mui/material';
 import { createRoot, type Root } from 'react-dom/client';
 
+import { AppThemeProvider } from '../components/AppThemeProvider';
 import { ErrorState } from '../components/ErrorState';
 import { LoadingState } from '../components/LoadingState';
 import { WordCard, WordCardFrame } from '../components/WordCard';
+import { extensionStorage } from '../lib/extension-storage';
+import { lookupResultToWord } from '../lib/fsrs';
 import { loadSettings } from '../lib/settings';
+import { initialWords, type Word } from '../lib/vocab-data';
 import type {
   AnchorRect,
   LookupErrorPayload,
@@ -17,7 +21,6 @@ import type {
   SelectionInfo,
   TargetLang,
 } from '../lib/types';
-import { theme } from '../theme';
 import { HistoryOverlay } from './HistoryOverlay';
 import {
   computeCardLayout,
@@ -55,6 +58,7 @@ export function ContentScript({
 }: ContentScriptProps) {
   const [status, setStatus] = useState<LookupStatus>({ phase: 'loading' });
   const [retrying, setRetrying] = useState(false);
+  const [isWordSaved, setIsWordSaved] = useState(false);
   const [layout, setLayout] = useState<CardLayout>(() =>
     computeCardLayout(initialAnchor, 0, window.innerWidth, window.innerHeight),
   );
@@ -217,12 +221,43 @@ export function ContentScript({
   };
 
   let card: JSX.Element;
+  useEffect(() => {
+    if (status.phase !== 'success') return;
+    const termKey = status.data.word.trim().toLowerCase();
+    void extensionStorage.get<Word[]>('words', initialWords).then((list) => {
+      if (mountedRef.current) {
+        setIsWordSaved(list.some((w) => w.term.trim().toLowerCase() === termKey));
+      }
+    });
+  }, [status]);
+
+  const handleToggleSave = useCallback(async () => {
+    if (status.phase !== 'success') return;
+    const termKey = status.data.word.trim().toLowerCase();
+    const list = await extensionStorage.get<Word[]>('words', initialWords);
+    const exists = list.some((w) => w.term.trim().toLowerCase() === termKey);
+    if (exists) {
+      await extensionStorage.set(
+        'words',
+        list.filter((w) => w.term.trim().toLowerCase() !== termKey),
+      );
+      setIsWordSaved(false);
+    } else {
+      const source = window.location.hostname || 'Web lookup';
+      const card = lookupResultToWord(status.data, status.targetLang, source);
+      await extensionStorage.set('words', [card, ...list]);
+      setIsWordSaved(true);
+    }
+  }, [status]);
+
   if (status.phase === 'success') {
     card = (
       <WordCard
         data={status.data}
         targetLang={status.targetLang}
         cached={status.cached}
+        saved={isWordSaved}
+        onToggleSave={() => void handleToggleSave()}
         onClose={onClose}
         cardRef={cardRef}
         maxHeight={layout.maxHeight}
@@ -416,14 +451,14 @@ export function openHistoryDrawer(): void {
 
   root.render(
     <CacheProvider value={emotionCache}>
-      <ThemeProvider theme={theme}>
+      <AppThemeProvider>
         <HistoryOverlay
           onClose={closeHistoryDrawer}
           registerEscapeHandler={(handler) => {
             drawerState.handleEscape = handler;
           }}
         />
-      </ThemeProvider>
+      </AppThemeProvider>
     </CacheProvider>,
   );
 }
@@ -456,7 +491,7 @@ function showCard(info: SelectionInfo, range: Range): void {
 
   root.render(
     <CacheProvider value={emotionCache}>
-      <ThemeProvider theme={theme}>
+      <AppThemeProvider>
         <ContentScript
           word={info.word}
           sentence={info.sentence}
@@ -465,7 +500,7 @@ function showCard(info: SelectionInfo, range: Range): void {
           sourceRange={range}
           onClose={closeActiveCard}
         />
-      </ThemeProvider>
+      </AppThemeProvider>
     </CacheProvider>,
   );
 }

@@ -1,7 +1,9 @@
 import { isLookupResult } from '../lib/api';
 import { getKeys, lookupDirect } from '../lib/direct';
+import { isWordDue, REVIEW_LOGS_STORAGE_KEY, type FSRSReviewLogEntry } from '../lib/fsrs';
 import { recordHistory } from '../lib/history';
 import { isTargetLang, loadSettings } from '../lib/settings';
+import { initialWords, summary, type Word } from '../lib/vocab-data';
 import type {
   LookupErrorPayload,
   LookupResponse,
@@ -297,6 +299,40 @@ async function handleStopSpeak(): Promise<SpeakResponse> {
   return response ?? { ok: true };
 }
 
+async function handleGetStats() {
+  const logsKey = `vocabuild:${REVIEW_LOGS_STORAGE_KEY}`;
+  const stored = await chrome.storage.local.get([
+    'vocabuild:words',
+    'vocabuild:preferences',
+    logsKey,
+  ]);
+  const words = Array.isArray(stored['vocabuild:words'])
+    ? (stored['vocabuild:words'] as Word[])
+    : initialWords;
+  const prefs = isRecord(stored['vocabuild:preferences']) ? stored['vocabuild:preferences'] : null;
+  const goalTarget =
+    prefs && typeof prefs.goal === 'number' && Number.isFinite(prefs.goal)
+      ? prefs.goal
+      : summary.dailyGoal;
+  const now = new Date();
+  const todayPrefix = now.toISOString().slice(0, 10);
+  const logs = Array.isArray(stored[logsKey])
+    ? (stored[logsKey] as FSRSReviewLogEntry[])
+    : [];
+  const reviewedToday = logs.filter((l) => l.reviewedAt?.startsWith(todayPrefix)).length;
+  const dueCount = words.filter((w) => isWordDue(w, now)).length;
+  return {
+    ok: true as const,
+    stats: {
+      goalDone: reviewedToday || summary.reviewedToday,
+      goalTarget,
+      vocabularyCount: words.length,
+      dueCount,
+      reviewMinutes: dueCount === 0 ? 0 : Math.max(1, Math.ceil(dueCount / 3)),
+    },
+  };
+}
+
 // MV3 service workers are event driven: every async message listener must
 // return `true` so Chrome keeps the message channel open for sendResponse.
 chrome.runtime.onMessage.addListener(
@@ -377,6 +413,16 @@ chrome.runtime.onMessage.addListener(
                 ? error.message
                 : 'Could not stop pronunciation audio.',
           } satisfies SpeakResponse);
+        });
+      return true;
+    }
+
+    if (message.type === 'GET_STATS') {
+      void handleGetStats()
+        .then((response) => sendResponse(response))
+        .catch((error: unknown) => {
+          console.error('[Vocabuild] Unexpected stats error.', error);
+          sendResponse({ ok: false });
         });
       return true;
     }

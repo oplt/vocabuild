@@ -1,8 +1,8 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { CssBaseline, ThemeProvider } from '@mui/material';
+import { CssBaseline } from '@mui/material';
 
-import { theme } from '../theme';
+import { AppThemeProvider } from '../components/AppThemeProvider';
 import { Popup } from './Popup';
 
 const container = document.getElementById('root');
@@ -12,9 +12,9 @@ if (!container) {
 
 createRoot(container).render(
   <StrictMode>
-    <ThemeProvider theme={theme}>
+    <AppThemeProvider applyToDocument>
       <CssBaseline />
       <Popup />
-    </ThemeProvider>
+    </AppThemeProvider>
   </StrictMode>,
 );

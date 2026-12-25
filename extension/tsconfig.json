@@ -19,7 +19,12 @@
     "noFallthroughCasesInSwitch": true,
     "noUncheckedIndexedAccess": true,
     "forceConsistentCasingInFileNames": true,
-    "types": ["chrome", "vite/client"]
+    "types": ["chrome", "vite/client"],
+    "baseUrl": ".",
+    "paths": {
+      "@/hooks/*": ["./hooks/*"],
+      "@/*": ["./src/*"]
+    }
   },
-  "include": ["src", "manifest.config.ts", "vite.config.ts"]
+  "include": ["src", "hooks", "manifest.config.ts", "vite.config.ts"]
 }

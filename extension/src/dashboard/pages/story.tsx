@@ -1,0 +1,316 @@
+'use client'
+
+import { useState } from 'react'
+import { CheckCircle2, RefreshCw, Sparkles, Volume2, XCircle } from 'lucide-react'
+import { Button } from '@/components/ui/button'
+import { useExtensionStorage } from '@/hooks/use-extension-storage'
+import {
+  DAILY_STORIES_STORAGE_KEY,
+  generateDailyStory,
+  selectDueVocabulary,
+  type GeneratedStory,
+} from '@/lib/story-generator'
+import { cn } from '@/lib/utils'
+import type { Word } from '@/lib/vocab-data'
+import { PageHeader, Panel, StatusBadge } from '../primitives'
+
+const normalizeToken = (token: string) => token.toLowerCase().replace(/[^\p{L}\p{N}'-]/gu, '')
+
+function speakText(text: string, lang?: string) {
+  if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+    void chrome.runtime.sendMessage({ type: 'SPEAK', text, lang }).catch(() => {
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.speak(new SpeechSynthesisUtterance(text))
+      }
+    })
+    return
+  }
+  if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+    window.speechSynthesis.speak(new SpeechSynthesisUtterance(text))
+  }
+}
+
+export function StoryPage({
+  words,
+  targetLanguage,
+  level,
+}: {
+  words: Word[]
+  targetLanguage: string
+  level: string
+}) {
+  const todayKey = new Date().toISOString().slice(0, 10)
+  const [stories, setStories, storiesLoading] = useExtensionStorage<Record<string, GeneratedStory>>(
+    DAILY_STORIES_STORAGE_KEY,
+    {},
+  )
+  const [generating, setGenerating] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [selectedWord, setSelectedWord] = useState<Word | null>(null)
+  const [answers, setAnswers] = useState<Record<string, number>>({})
+  const [submitted, setSubmitted] = useState(false)
+
+  const story = stories[todayKey]
+  const duePool = selectDueVocabulary(words, 15, 30)
+
+  const handleGenerate = async () => {
+    setGenerating(true)
+    setError(null)
+    setAnswers({})
+    setSubmitted(false)
+    setSelectedWord(null)
+    try {
+      const next = await generateDailyStory(words, {
+        targetLanguage,
+        preferredLevel: level,
+      })
+      await setStories((prev) => ({ ...prev, [todayKey]: next }))
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not generate daily story.')
+    } finally {
+      setGenerating(false)
+    }
+  }
+
+  const findWordForToken = (token: string): Word | undefined => {
+    const t = normalizeToken(token)
+    if (!t) return undefined
+    return words.find((w) => {
+      const base = w.term.trim().split(/\s+/).pop()?.toLowerCase() ?? ''
+      if (!base) return false
+      return t === base || (base.length > 4 && t.startsWith(base.slice(0, -1)))
+    })
+  }
+
+  const correctCount = story
+    ? story.exercises.filter((ex) => answers[ex.id] === ex.answerIndex).length
+    : 0
+
+  return (
+    <div className="flex flex-col gap-4">
+      <PageHeader
+        title="Daily Story"
+        description="A personalized graded story weaving 15–30 due words into context with comprehension and grammar exercises."
+      >
+        <Button onClick={() => void handleGenerate()} disabled={generating || words.length === 0}>
+          {story ? <RefreshCw className={cn('size-4', generating && 'animate-spin')} aria-hidden="true" /> : <Sparkles className="size-4" aria-hidden="true" />}
+          {generating ? 'Generating…' : story ? 'Regenerate story' : 'Generate daily story'}
+        </Button>
+      </PageHeader>
+
+      {error && (
+        <div role="alert" className="rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive">
+          {error}
+        </div>
+      )}
+
+      {!storiesLoading && !story && (
+        <Panel title="Ready for today's story">
+          <p className="mb-3 text-sm leading-relaxed text-muted-foreground">
+            We selected <strong>{duePool.length}</strong> review words from your deck at CEFR level <strong>{level}</strong>.
+            Generate a coherent story to practice vocabulary retention, reading comprehension, and grammar together.
+          </p>
+          <div className="mb-4 flex flex-wrap gap-1.5">
+            {duePool.map((w) => (
+              <span key={w.id} className="rounded-md bg-secondary px-2 py-0.5 text-xs text-foreground">
+                {w.term}
+              </span>
+            ))}
+          </div>
+          <Button onClick={() => void handleGenerate()} disabled={generating || words.length === 0}>
+            <Sparkles className="size-4" aria-hidden="true" />
+            {generating ? 'Generating…' : 'Generate daily story'}
+          </Button>
+        </Panel>
+      )}
+
+      {story && (
+        <>
+          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+            <span className="rounded-md border bg-card px-2 py-1 font-medium text-foreground">
+              Level {story.level}
+            </span>
+            <span className="rounded-md border bg-card px-2 py-1">
+              Coverage: {story.coveredWords.length}/{story.targetWords.length} words ({story.coverageRate}%)
+            </span>
+            <span className="rounded-md border bg-card px-2 py-1">
+              {story.source === 'ai' ? 'AI-generated' : 'Offline practice story (add Groq key for AI)'}
+            </span>
+          </div>
+
+          <div className="grid gap-4 xl:grid-cols-[1fr_17rem]">
+            <article className="rounded-xl border bg-card p-6 shadow-[var(--shadow-subtle)] md:p-8">
+              <div className="mb-4 flex items-start justify-between gap-3">
+                <h2 className="text-2xl font-semibold tracking-tight text-balance">{story.title}</h2>
+                <Button
+                  size="icon-sm"
+                  variant="ghost"
+                  aria-label="Listen to story"
+                  onClick={() => speakText(story.paragraphs.join(' '), story.targetLanguage)}
+                >
+                  <Volume2 className="size-4" />
+                </Button>
+              </div>
+
+              <div className="flex max-w-prose flex-col gap-4 text-base leading-loose">
+                {story.paragraphs.map((para, i) => (
+                  <p key={i}>
+                    {para.split(' ').map((token, j) => {
+                      const matched = findWordForToken(token)
+                      const isTarget = matched && story.targetWords.some((t) => t.toLowerCase() === matched.term.toLowerCase())
+                      return (
+                        <span key={j}>
+                          <button
+                            type="button"
+                            onClick={() => matched && setSelectedWord(matched)}
+                            className={cn(
+                              'rounded-sm px-0.5 transition-colors',
+                              matched && 'cursor-pointer hover:bg-accent',
+                              isTarget && 'bg-accent/70 font-medium underline decoration-primary decoration-2 underline-offset-4',
+                              selectedWord?.id === matched?.id && matched && 'bg-accent',
+                            )}
+                          >
+                            {token}
+                          </button>{' '}
+                        </span>
+                      )
+                    })}
+                  </p>
+                ))}
+              </div>
+            </article>
+
+            <aside className="flex flex-col gap-4">
+              <Panel title="Word inspector">
+                {selectedWord ? (
+                  <div className="flex flex-col gap-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-lg font-semibold">{selectedWord.term}</p>
+                      <Button
+                        size="icon-sm"
+                        variant="ghost"
+                        aria-label={`Pronounce ${selectedWord.term}`}
+                        onClick={() => speakText(selectedWord.term, selectedWord.language ?? story.targetLanguage)}
+                      >
+                        <Volume2 className="size-4" />
+                      </Button>
+                    </div>
+                    <StatusBadge status={selectedWord.status} />
+                    <p className="text-sm font-medium text-primary">{selectedWord.translation}</p>
+                    {selectedWord.definition && selectedWord.definition !== selectedWord.translation && (
+                      <p className="text-xs text-muted-foreground">{selectedWord.definition}</p>
+                    )}
+                    {selectedWord.example && (
+                      <p className="text-xs leading-relaxed text-muted-foreground italic">{selectedWord.example}</p>
+                    )}
+                  </div>
+                ) : (
+                  <p className="text-sm leading-relaxed text-muted-foreground">
+                    Click any highlighted target word in the story to inspect its meaning and FSRS status.
+                  </p>
+                )}
+              </Panel>
+
+              <Panel title="Target-word coverage">
+                <div className="flex flex-wrap gap-1.5">
+                  {story.coveredWords.map((term) => (
+                    <span key={term} className="rounded bg-mastered/15 px-2 py-0.5 text-xs font-medium text-mastered">
+                      {term}
+                    </span>
+                  ))}
+                  {story.missingWords.map((term) => (
+                    <span key={term} className="rounded bg-secondary px-2 py-0.5 text-xs text-muted-foreground line-through">
+                      {term}
+                    </span>
+                  ))}
+                </div>
+              </Panel>
+            </aside>
+          </div>
+
+          {story.exercises.length > 0 && (
+            <Panel
+              title="Comprehension & grammar exercises"
+              action={
+                submitted ? (
+                  <span className="font-mono text-xs font-semibold text-primary">
+                    Score: {correctCount}/{story.exercises.length}
+                  </span>
+                ) : null
+              }
+            >
+              <div className="flex flex-col gap-5">
+                {story.exercises.map((ex, idx) => {
+                  const chosen = answers[ex.id]
+                  const isCorrect = chosen === ex.answerIndex
+                  return (
+                    <div key={ex.id} className="flex flex-col gap-2 border-b pb-4 last:border-b-0 last:pb-0">
+                      <div className="flex items-center gap-2">
+                        <span className="rounded bg-secondary px-1.5 py-0.5 text-[11px] font-medium uppercase text-muted-foreground">
+                          {ex.type}
+                        </span>
+                        <p className="text-sm font-medium">
+                          {idx + 1}. {ex.question}
+                        </p>
+                      </div>
+                      <div className="grid gap-2 sm:grid-cols-2">
+                        {ex.options.map((opt, optIdx) => {
+                          const selected = chosen === optIdx
+                          const showRight = submitted && optIdx === ex.answerIndex
+                          const showWrong = submitted && selected && !isCorrect
+                          return (
+                            <button
+                              key={optIdx}
+                              type="button"
+                              disabled={submitted}
+                              onClick={() => setAnswers((prev) => ({ ...prev, [ex.id]: optIdx }))}
+                              className={cn(
+                                'flex items-center justify-between rounded-md border px-3 py-2 text-left text-sm transition-colors',
+                                !submitted && selected && 'border-primary bg-accent',
+                                !submitted && !selected && 'hover:bg-secondary',
+                                showRight && 'border-mastered bg-mastered/15 text-foreground',
+                                showWrong && 'border-destructive bg-destructive/15 text-foreground',
+                              )}
+                            >
+                              <span>{opt}</span>
+                              {showRight && <CheckCircle2 className="size-4 shrink-0 text-mastered" />}
+                              {showWrong && <XCircle className="size-4 shrink-0 text-destructive" />}
+                            </button>
+                          )
+                        })}
+                      </div>
+                      {submitted && (
+                        <p className="text-xs leading-relaxed text-muted-foreground">{ex.explanation}</p>
+                      )}
+                    </div>
+                  )
+                })}
+
+                <div className="flex items-center gap-3">
+                  {!submitted ? (
+                    <Button
+                      onClick={() => setSubmitted(true)}
+                      disabled={Object.keys(answers).length < story.exercises.length}
+                    >
+                      Check answers
+                    </Button>
+                  ) : (
+                    <Button
+                      variant="secondary"
+                      onClick={() => {
+                        setAnswers({})
+                        setSubmitted(false)
+                      }}
+                    >
+                      Try again
+                    </Button>
+                  )}
+                </div>
+              </div>
+            </Panel>
+          )}
+        </>
+      )}
+    </div>
+  )
+}
