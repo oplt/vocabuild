@@ -1,0 +1,19 @@
+{
+  "entry": [
+    "manifest.config.ts",
+    "vite.config.ts",
+    "src/background/serviceWorker.ts",
+    "src/content/index.tsx",
+    "src/popup/main.tsx",
+    "src/dashboard/**/*.html",
+    "src/dashboard/main.tsx"
+  ],
+  "project": [
+    "src/**/*.{ts,tsx}",
+    "hooks/**/*.{ts,tsx}"
+  ],
+  "ignoreDependencies": [
+    "@crxjs/vite-plugin",
+    "@tailwindcss/vite"
+  ]
+}

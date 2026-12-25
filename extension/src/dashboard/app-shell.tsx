@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import {
   BookOpen,
   BookText,
@@ -29,14 +29,48 @@ import {
 import { cn } from '@/lib/utils'
 import { isRtlLanguage } from '@/theme'
 import { OverviewPage } from './pages/overview'
-import { VocabularyPage } from './pages/vocabulary'
-import { ReviewPage } from './pages/review'
-import { ExercisesPage } from './pages/exercises'
-import { ReaderPage } from './pages/reader'
+const VocabularyPage = lazy(() =>
+  import('./pages/vocabulary').then((module) => ({
+    default: module.VocabularyPage,
+  })),
+);
+
+const ReviewPage = lazy(() =>
+  import('./pages/review').then((module) => ({
+    default: module.ReviewPage,
+  })),
+);
+
+const ExercisesPage = lazy(() =>
+  import('./pages/exercises').then((module) => ({
+    default: module.ExercisesPage,
+  })),
+);
+
+const StoryPage = lazy(() =>
+  import('./pages/story').then((module) => ({
+    default: module.StoryPage,
+  })),
+);
+
+const TutorPage = lazy(() =>
+  import('./pages/tutor').then((module) => ({
+    default: module.TutorPage,
+  })),
+);
+
+const AnalyticsPage = lazy(() =>
+  import('./pages/analytics').then((module) => ({
+    default: module.AnalyticsPage,
+  })),
+);
+
+const ReaderPage = lazy(() =>
+  import('./pages/reader').then((module) => ({
+    default: module.ReaderPage,
+  })),
+);
 import { SettingsPage, languageLabels } from './pages/settings'
-import { StoryPage } from './pages/story'
-import { TutorPage } from './pages/tutor'
-import { AnalyticsPage } from './pages/analytics'
 import {
   DEFAULT_UNIFIED_SETTINGS,
   loadUnifiedSettings,
@@ -80,7 +114,31 @@ function getInitialPage(): PageId {
 }
 
 export function AppShell() {
-  const [page, setPage] = useState<PageId>(getInitialPage)
+  const [page, setPageState] = useState<PageId>(getInitialPage)
+
+  function setPage(nextPage: PageId) {
+    const url = new URL(window.location.href)
+
+    url.searchParams.set('page', nextPage)
+
+    if (url.href !== window.location.href) {
+      window.history.pushState({}, '', url)
+    }
+
+    setPageState(nextPage)
+  }
+
+  useEffect(() => {
+    const handlePopState = () => {
+      setPageState(getInitialPage())
+    }
+
+    window.addEventListener('popstate', handlePopState)
+
+    return () => {
+      window.removeEventListener('popstate', handlePopState)
+    }
+  }, [])
   const [words, vocabulary, wordsLoading] = useVocabulary()
   const [settings, setSettings, settingsLoading] = useExtensionStorage<UnifiedSettings>(
     SETTINGS_STORAGE_KEY,
@@ -122,7 +180,7 @@ export function AppShell() {
     return () => {
       cancelled = true
     }
-  }, [reviewLogs.length])
+  }, [reviewLogs])
 
   return (
     <div className="min-h-dvh" dir={dir}>
@@ -136,10 +194,11 @@ export function AppShell() {
         </div>
         <div className="flex items-center gap-4 text-sm text-muted-foreground">
           <span className="flex items-center gap-1.5">
-            <span className="flex h-3 w-4 flex-col overflow-hidden rounded-[2px]" aria-hidden="true">
-              <span className="flex-1 bg-[#AE1C28]" />
-              <span className="flex-1 bg-[#FFFFFF]" />
-              <span className="flex-1 bg-[#21468B]" />
+            <span
+              aria-hidden="true"
+              className="rounded border px-1.5 py-0.5 font-mono text-[10px] uppercase"
+            >
+              {settings.learningLanguage}
             </span>
             {languageLabels[settings.learningLanguage] ?? settings.learningLanguage} · {settings.level}
           </span>
@@ -186,61 +245,69 @@ export function AppShell() {
         </nav>
 
         <main className="min-w-0 flex-1 p-4 md:p-8">
-          {loading && (
-            <p role="status" className="text-sm text-muted-foreground">
-              Loading your vocabulary…
-            </p>
-          )}
-          {!loading && page === 'overview' && (
-            <OverviewPage
-              words={words}
-              reviewLogs={reviewLogs}
-              dailyStats={dailyStats}
-              dailyGoal={settings.dailyGoal}
-              onNavigate={setPage}
-            />
-          )}
-          {!loading && page === 'vocabulary' && (
-            <VocabularyPage words={words} onUpdate={updateWord} onAdd={addWord} onRemove={removeWord} />
-          )}
-          {!loading && page === 'review' && (
-            <ReviewPage words={words} onApplyReview={applyReview} onUndoReview={undoReview} />
-          )}
-          {!loading && page === 'exercises' && (
-            <ExercisesPage
-              words={words}
-              targetLanguage={settings.learningLanguage}
-              onRecordPractice={(entries) =>
-                void setExerciseAttempts((prev) =>
-                  [...entries, ...prev].slice(0, MAX_EXERCISE_ATTEMPTS),
-                )
-              }
-            />
-          )}
-          {!loading && page === 'story' && (
-            <StoryPage words={words} targetLanguage={settings.learningLanguage} level={settings.level} />
-          )}
-          {!loading && page === 'reader' && <ReaderPage words={words} onAdd={addWord} />}
-          {!loading && page === 'tutor' && <TutorPage words={words} />}
-          {!loading && page === 'analytics' && (
-            <AnalyticsPage
-              words={words}
-              reviewLogs={reviewLogs}
-              exerciseAttempts={exerciseAttempts}
-              dailyGoal={settings.dailyGoal}
-            />
-          )}
-          {!loading && page === 'settings' && (
-            <SettingsPage
-              settings={settings}
-              onSave={async (next) => {
-                const saved = await saveUnifiedSettings(next)
-                await setSettings(saved)
-              }}
-              onResetVocabulary={resetWords}
-              onLoadDemoVocabulary={loadDemoWords}
-            />
-          )}
+          <Suspense
+            fallback={
+              <p role="status">
+                Loading workspace…
+              </p>
+            }
+          >
+            {loading && (
+              <p role="status" className="text-sm text-muted-foreground">
+                Loading your vocabulary…
+              </p>
+            )}
+            {!loading && page === 'overview' && (
+              <OverviewPage
+                words={words}
+                reviewLogs={reviewLogs}
+                dailyStats={dailyStats}
+                dailyGoal={settings.dailyGoal}
+                onNavigate={setPage}
+              />
+            )}
+            {!loading && page === 'vocabulary' && (
+              <VocabularyPage words={words} onUpdate={updateWord} onAdd={addWord} onRemove={removeWord} />
+            )}
+            {!loading && page === 'review' && (
+              <ReviewPage words={words} onApplyReview={applyReview} onUndoReview={undoReview} />
+            )}
+            {!loading && page === 'exercises' && (
+              <ExercisesPage
+                words={words}
+                targetLanguage={settings.learningLanguage}
+                onRecordPractice={(entries) =>
+                  void setExerciseAttempts((prev) =>
+                    [...entries, ...prev].slice(0, MAX_EXERCISE_ATTEMPTS),
+                  )
+                }
+              />
+            )}
+            {!loading && page === 'story' && (
+              <StoryPage words={words} targetLanguage={settings.learningLanguage} level={settings.level} />
+            )}
+            {!loading && page === 'reader' && <ReaderPage words={words} onAdd={addWord} />}
+            {!loading && page === 'tutor' && <TutorPage words={words} />}
+            {!loading && page === 'analytics' && (
+              <AnalyticsPage
+                words={words}
+                reviewLogs={reviewLogs}
+                exerciseAttempts={exerciseAttempts}
+                dailyGoal={settings.dailyGoal}
+              />
+            )}
+            {!loading && page === 'settings' && (
+              <SettingsPage
+                settings={settings}
+                onSave={async (next) => {
+                  const saved = await saveUnifiedSettings(next)
+                  await setSettings(saved)
+                }}
+                onResetVocabulary={resetWords}
+                onLoadDemoVocabulary={loadDemoWords}
+              />
+            )}
+          </Suspense>
         </main>
       </div>
     </div>

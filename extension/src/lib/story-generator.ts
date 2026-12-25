@@ -103,10 +103,17 @@ export function selectDueVocabulary(
 /**
  * Step 2: Determine target CEFR level from user preferences (never inferred from word count/strength).
  */
-export function determineTargetLevel(_words: Word[], preferredLevel?: string): string {
-  if (preferredLevel && (CEFR_LEVELS as readonly string[]).includes(preferredLevel)) {
+export function determineTargetLevel(
+  preferredLevel?: string,
+): string {
+  if (
+    preferredLevel &&
+    (CEFR_LEVELS as readonly string[])
+      .includes(preferredLevel)
+  ) {
     return preferredLevel;
   }
+
   return 'B1';
 }
 
@@ -441,7 +448,7 @@ export async function generateDailyStory(
 ): Promise<GeneratedStory> {
   const dateKey = getLocalDateKey();
   const selected = selectDueVocabulary(words, 15, 30, options.targetLanguage);
-  const level = determineTargetLevel(selected, options.preferredLevel);
+  const level = determineTargetLevel(options.preferredLevel);
   const langName = LANGUAGE_NAMES[options.targetLanguage] ?? options.targetLanguage;
   const targetTerms = selected.map((w) => w.term);
 

@@ -46,11 +46,28 @@ export interface PopupStats {
   reviewMinutes: number;
 }
 
-function getWordCreatedAtMs(word: Word): number | null {
-  const match = word.id.match(/^w_?(\d{13})(?:_|$)/);
+function getWordCreatedAtMs(
+  word: Word,
+): number | null {
+  if (
+    typeof word.createdAt === 'number' &&
+    Number.isFinite(word.createdAt)
+  ) {
+    return word.createdAt;
+  }
+
+  // Compatibility with older records.
+  const match = word.id.match(
+    /^w_?(\d{13})(?:_|$)/,
+  );
+
   if (!match?.[1]) return null;
-  const ts = Number(match[1]);
-  return Number.isFinite(ts) ? ts : null;
+
+  const timestamp = Number(match[1]);
+
+  return Number.isFinite(timestamp)
+    ? timestamp
+    : null;
 }
 
 function collectActiveDays(logs: FSRSReviewLogEntry[], dailyStats?: DailyReviewStats[]): Set<string> {
