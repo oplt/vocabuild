@@ -354,7 +354,7 @@ export function AppShell() {
               />
             )}
             {!loading && page === 'story' && (
-              <StoryPage words={words} targetLanguage={settings.learningLanguage} level={settings.level} />
+              <StoryPage key={`${settings.learningLanguage}:${settings.level}`} words={words} targetLanguage={settings.learningLanguage} level={settings.level} />
             )}
             {!loading && page === 'reader' && <ReaderPage words={words} onAdd={addWord} />}
             {!loading && page === 'tutor' && <TutorPage words={words} />}

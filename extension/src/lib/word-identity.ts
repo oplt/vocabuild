@@ -23,7 +23,7 @@ const PART_OF_SPEECH_ALIASES: Readonly<Record<string, Word['partOfSpeech']>> = {
   // Nouns
   noun: 'noun',
   nouns: 'noun',
-  'proper noun': 'noun',
+  'proper noun': 'proper noun',
   'common noun': 'noun',
   substantive: 'noun',
   substantief: 'noun',

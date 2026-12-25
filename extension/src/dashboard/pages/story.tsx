@@ -11,6 +11,7 @@ import {
   DAILY_STORIES_STORAGE_KEY,
   generateDailyStory,
   getLocalDateKey,
+  getStoryStorageKey,
   selectDueVocabulary,
   type GeneratedStory,
 } from '@/lib/story-generator'
@@ -20,18 +21,27 @@ import { PageHeader, Panel, StatusBadge } from '../primitives'
 
 const normalizeToken = (token: string) => token.toLowerCase().replace(/[^\p{L}\p{N}'-]/gu, '')
 
+function speakLocally(text: string, lang?: string) {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return
+  const utterance = new SpeechSynthesisUtterance(text)
+  utterance.lang = lang || 'en'
+  window.speechSynthesis.cancel()
+  window.speechSynthesis.speak(utterance)
+}
+
 function speakText(text: string, lang?: string) {
   if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
-    void chrome.runtime.sendMessage({ type: 'SPEAK', text, lang }).catch(() => {
-      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-        window.speechSynthesis.speak(new SpeechSynthesisUtterance(text))
-      }
-    })
+    void chrome.runtime
+      .sendMessage({ type: 'SPEAK', text, lang })
+      .then((res: { ok?: boolean } | undefined) => {
+        if (!res?.ok) speakLocally(text, lang)
+      })
+      .catch(() => {
+        speakLocally(text, lang)
+      })
     return
   }
-  if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-    window.speechSynthesis.speak(new SpeechSynthesisUtterance(text))
-  }
+  speakLocally(text, lang)
 }
 
 const STORY_RETENTION_MS = 30 * 24 * 60 * 60 * 1000
@@ -76,14 +86,19 @@ export function StoryPage({
   )
   const exerciseStartRef = useRef(Date.now())
   const [generating, setGenerating] = useState(false)
+  const [autoGenerate, setAutoGenerate] = useExtensionStorage('story-auto-generate', false)
+  const requestedKey = useRef<string | null>(null)
+  const generationLock = useRef(false)
   const [error, setError] = useState<string | null>(null)
   const [selectedWord, setSelectedWord] = useState<Word | null>(null)
   const [answers, setAnswers] = useState<Record<string, number>>({})
   const [submitted, setSubmitted] = useState(false)
 
-  const storyKey = `${todayKey}:${targetLanguage}:${level}`
-  const story = stories[storyKey]
-  const storyIdentity = story?.id ?? storyKey
+  const storageKey = getStoryStorageKey(todayKey, targetLanguage, level)
+  const legacyStory = stories[todayKey]
+  const story = stories[storageKey] ?? (legacyStory &&
+    getStoryStorageKey(legacyStory.dateKey, legacyStory.targetLanguage, legacyStory.level) === storageKey
+      ? legacyStory : undefined)
   const duePool = selectDueVocabulary(words, 15, 30, targetLanguage)
 
   useEffect(() => {
@@ -91,10 +106,11 @@ export function StoryPage({
     setSubmitted(false)
     setSelectedWord(null)
     exerciseStartRef.current = Date.now()
-  }, [storyIdentity])
+  }, [story?.id, storageKey])
 
   const handleGenerate = async () => {
-    if (generating || storiesLoading || duePool.length === 0) return
+    if (generationLock.current || storiesLoading || !duePool.length) return
+    generationLock.current = true
     setGenerating(true)
     setError(null)
     setAnswers({})
@@ -106,24 +122,40 @@ export function StoryPage({
         preferredLevel: level,
         allowOfflineFallback: false,
       })
-      await setStories((prev) => ({ ...normalizeStories(prev), [storyKey]: next }))
+      await setStories((prev) => {
+        const key = getStoryStorageKey(next.dateKey, next.targetLanguage, next.level)
+        const entries = Object.entries({ ...normalizeStories(prev), [key]: next })
+          .sort((a, b) => b[1].generatedAt.localeCompare(a[1].generatedAt))
+          .slice(0, 90)
+        return Object.fromEntries(entries)
+      })
       exerciseStartRef.current = Date.now()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not generate daily story.')
     } finally {
+      generationLock.current = false
       setGenerating(false)
     }
   }
 
-  const findWordForToken = (token: string): Word | undefined => {
-    const t = normalizeToken(token)
-    if (!t) return undefined
-    return words.find((w) => {
-      const base = w.term.trim().split(/\s+/).pop()?.toLowerCase() ?? ''
-      if (!base) return false
-      return t === base || (base.length > 4 && t.startsWith(base.slice(0, -1)))
-    })
-  }
+  useEffect(() => {
+    if (!autoGenerate || storiesLoading || story || generating || !duePool.length || requestedKey.current === storageKey) return
+    requestedKey.current = storageKey
+    void handleGenerate()
+  }, [autoGenerate, storiesLoading, story, generating, duePool.length, storageKey])
+
+  const wordIndex = useMemo(() => {
+    const index = new Map<string, Word>()
+    const targets = new Set((story?.targetWords ?? []).map(t => t.trim().toLowerCase()))
+    for (const word of words) {
+      const lang = word.language?.toLowerCase().split('-')[0]
+      if (lang !== story?.targetLanguage.toLowerCase().split('-')[0]) continue
+      const term = word.term.trim().toLowerCase()
+      if (targets.has(term) && !index.has(term)) index.set(term, word)
+    }
+    return index
+  }, [words, story])
+  const findWordForToken = (token: string) => wordIndex.get(normalizeToken(token))
 
   const correctCount = story
     ? story.exercises.filter((ex) => answers[ex.id] === ex.answerIndex).length
@@ -140,6 +172,11 @@ export function StoryPage({
           {generating ? 'Generating…' : story ? 'Regenerate story' : 'Generate daily story'}
         </Button>
       </PageHeader>
+
+      <label className="flex items-center gap-2 text-sm">
+        <input type="checkbox" checked={autoGenerate} onChange={e => void setAutoGenerate(e.target.checked)} />
+        Automatically generate a daily story when I open this page (uses AI credits)
+      </label>
 
       {error && (
         <div role="alert" className="rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive">
@@ -177,9 +214,15 @@ export function StoryPage({
               Coverage: {story.coveredWords.length}/{story.targetWords.length} words ({story.coverageRate}%)
             </span>
             <span className="rounded-md border bg-card px-2 py-1">
-              {story.source === 'ai' ? 'AI-generated' : 'Offline practice story (add Groq key for AI)'}
+              {story.source === 'ai' ? 'AI-generated' : 'Offline vocabulary practice (not an AI story)'}
             </span>
           </div>
+
+          {story.missingWords.length > 0 && (
+            <p role="status" className="text-sm text-muted-foreground">
+              Some target words are missing. Regenerate or review them separately.
+            </p>
+          )}
 
           <div className="grid gap-4 xl:grid-cols-[1fr_17rem]">
             <article className="rounded-xl border bg-card p-6 shadow-[var(--shadow-subtle)] md:p-8">
@@ -200,6 +243,7 @@ export function StoryPage({
                   <p key={i}>
                     {para.split(' ').map((token, j) => {
                       const matched = findWordForToken(token)
+                      if (!matched) return <span key={j}>{token}{' '}</span>
                       const isTarget = matched && story.targetWords.some((t) => t.toLowerCase() === matched.term.toLowerCase())
                       return (
                         <span key={j}>

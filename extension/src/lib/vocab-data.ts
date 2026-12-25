@@ -19,7 +19,7 @@ export type Word = {
     translation: string
     definition?: string
     sense?: string
-    partOfSpeech: 'noun' | 'verb' | 'adjective' | 'adverb' | 'phrase' | 'unknown'
+    partOfSpeech: 'noun' | 'verb' | 'adjective' | 'adverb' | 'phrase' | 'proper noun' | 'unknown'
     example: string
     exampleTranslation?: string
     sourceSentence?: string

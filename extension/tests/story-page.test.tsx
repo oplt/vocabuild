@@ -126,6 +126,19 @@ afterEach(() => {
 })
 
 describe('StoryPage generation and cache identity', () => {
+  it('labels offline stories as vocabulary practice rather than AI', async () => {
+    const today = getLocalDateKey()
+    storeStories({
+      [`${today}:en:B2`]: makeStory({source: 'offline', title: 'Offline story'}),
+    })
+
+    renderStory()
+
+    expect(
+      await screen.findByText('Offline vocabulary practice (not an AI story)'),
+    ).toBeInTheDocument()
+  })
+
   it('uses the date, language, and level key instead of a date-only story', async () => {
     const today = getLocalDateKey()
     storeStories({
@@ -188,6 +201,23 @@ describe('StoryPage generation and cache identity', () => {
     ) as Record<string, GeneratedStory>
     expect(stored[`${today}:en:B2`]).toEqual(next)
     expect(stored[today]).toBeUndefined()
+  })
+
+  it('auto-generates after the user opts in', async () => {
+    const next = makeStory({id: 'auto', title: 'Automatically generated story'})
+    mocks.generateDailyStory.mockResolvedValue(next)
+    const user = userEvent.setup()
+    renderStory()
+
+    const checkbox = await screen.findByRole('checkbox', {
+      name: 'Automatically generate a daily story when I open this page (uses AI credits)',
+    })
+    expect(mocks.generateDailyStory).not.toHaveBeenCalled()
+
+    await user.click(checkbox)
+
+    await screen.findByText('Automatically generated story')
+    expect(mocks.generateDailyStory).toHaveBeenCalledTimes(1)
   })
 
   it('prunes stories older than 30 days when saving a new story', async () => {

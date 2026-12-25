@@ -91,6 +91,8 @@ interface WordCardFrameProps {
   /** Small line under the headword, e.g. "verb · B2 · /ˌoːvərˈʋeːɣə(n)/". */
   meta?: ReactNode;
   onClose: () => void;
+  saved?: boolean;
+  onToggleSave?: () => void;
   pinned?: boolean;
   onTogglePin?: () => void;
   cardRef?: Ref<HTMLDivElement>;
@@ -111,6 +113,8 @@ export function WordCardFrame({
   targetLang = 'en',
   meta,
   onClose,
+  saved = false,
+  onToggleSave,
   pinned = false,
   onTogglePin,
   cardRef,
@@ -148,6 +152,24 @@ export function WordCardFrame({
           <Box sx={{ flex: 1, minWidth: 0 }}>
             <LanguagePair from={lang} to={targetLang} />
           </Box>
+
+          {onToggleSave ? (
+            <IconButton
+              type="button"
+              size="small"
+              aria-label={saved ? 'Remove saved word' : 'Save word'}
+              aria-pressed={saved}
+              title={saved ? 'Saved' : 'Save word'}
+              onClick={onToggleSave}
+              sx={{ ...iconButtonSx, color: saved ? 'text.primary' : 'text.secondary' }}
+            >
+              {saved ? (
+                <BookmarkCheck size={17} strokeWidth={2} aria-hidden="true" />
+              ) : (
+                <BookmarkPlus size={17} strokeWidth={2} aria-hidden="true" />
+              )}
+            </IconButton>
+          ) : null}
 
           {onTogglePin ? (
             <IconButton
@@ -578,32 +600,6 @@ export function WordCard({
   const footer = (
     <Box sx={{ display: 'flex', gap: 1 }}>
       <Button
-          type="button"
-          onClick={handleToggleSave}
-          aria-pressed={isSaved}
-          startIcon={
-            isSaved ? (
-              <BookmarkCheck size={18} strokeWidth={2} aria-hidden="true" />
-            ) : (
-              <BookmarkPlus size={18} strokeWidth={2} aria-hidden="true" />
-            )
-          }
-          sx={{
-            flex: 1,
-            height: 44,
-            borderRadius: 999,
-            textTransform: 'none',
-            fontSize: '0.95rem',
-            fontWeight: 600,
-            bgcolor: 'text.primary',
-            color: 'background.paper',
-            '&:hover': { bgcolor: 'text.primary', opacity: 0.9 },
-          }}
-        >
-          {isSaved ? 'Saved' : 'Save word'}
-        </Button>
-
-      <Button
         type="button"
         variant="outlined"
         onClick={() => setExploreOpen((open) => !open)}
@@ -646,6 +642,8 @@ export function WordCard({
       targetLang={targetLang}
       meta={meta || undefined}
       onClose={onClose}
+      saved={isSaved}
+      onToggleSave={handleToggleSave}
       pinned={isPinned}
       onTogglePin={handleTogglePin}
       cardRef={cardRef}

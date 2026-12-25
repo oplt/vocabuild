@@ -48,19 +48,45 @@ function groqResponse(content: string): Response {
   return jsonResponse({ choices: [{ message: { content } }] });
 }
 
-function storyPayload(paragraphs: string[]) {
+const validExercises = [
+  {
+    type: 'comprehension',
+    question: 'Q1?',
+    options: ['A1', 'B1', 'C1', 'D1'],
+    answerIndex: 0,
+    explanation: 'E1',
+  },
+  {
+    type: 'comprehension',
+    question: 'Q2?',
+    options: ['A2', 'B2', 'C2', 'D2'],
+    answerIndex: 1,
+    explanation: 'E2',
+  },
+  {
+    type: 'grammar',
+    question: 'Q3?',
+    options: ['A3', 'B3', 'C3', 'D3'],
+    answerIndex: 2,
+    explanation: 'E3',
+  },
+  {
+    type: 'grammar',
+    question: 'Q4?',
+    options: ['A4', 'B4', 'C4', 'D4'],
+    answerIndex: 3,
+    explanation: 'E4',
+  },
+];
+
+function storyPayload() {
   return {
     title: 'A test story',
-    paragraphs,
-    exercises: [
-      {
-        type: 'comprehension',
-        question: 'What happened?',
-        options: ['Yes', 'No'],
-        answerIndex: 0,
-        explanation: 'The story says yes.',
-      },
-    ],
+    paragraphs: ['The cat slept.', 'Paragraph two.', 'Paragraph three.'],
+    exercises: validExercises.map((exercise) => ({
+      ...exercise,
+      options: [...exercise.options],
+    })),
   };
 }
 
@@ -143,6 +169,31 @@ describe('story generator', () => {
     ).toEqual(['tagged']);
   });
 
+  it('selects only the requested language from a mixed deck', async () => {
+    const english = makeWord('english', { language: 'en', tags: ['en'] });
+    const dutch = makeWord('dutch', { language: 'nl', tags: ['nl'] });
+    const unknown = makeWord('unknown', { language: undefined, tags: [] });
+
+    const story = await generateDailyStory([english, dutch, unknown], {
+      targetLanguage: 'en',
+    });
+
+    expect(story.targetWords).toEqual(['english']);
+    expect(story.targetLanguage).toBe('en');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('does not report full coverage for an empty target term', async () => {
+    const story = await generateDailyStory(
+      [makeWord('blank', { term: '   ' })],
+      { targetLanguage: 'en' },
+    );
+
+    expect(story.coverageRate).toBe(0);
+    expect(story.coveredWords).toEqual([]);
+    expect(story.missingWords).toEqual([]);
+  });
+
   it('builds an offline story with the local date, requested level, and validated coverage', async () => {
     freezeDate(new Date(2024, 4, 6, 12));
     const words = [
@@ -171,13 +222,13 @@ describe('story generator', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('defaults an unsupported preferred level to B1', async () => {
+  it('normalizes a lowercase preferred level to uppercase', async () => {
     const story = await generateDailyStory([makeWord('cat', { example: 'The cat sat.' })], {
       targetLanguage: 'en',
       preferredLevel: 'c1',
     });
 
-    expect(story.level).toBe('B1');
+    expect(story.level).toBe('C1');
     expect(story.source).toBe('offline');
   });
 
@@ -195,11 +246,11 @@ describe('story generator', () => {
     await expect(
       generateDailyStory([], { targetLanguage: 'nl' }),
     ).rejects.toThrow(
-      'Add vocabulary in the selected learning language first.',
+      'Add vocabulary in your learning language before generating a story.',
     );
   });
 
-  it('reports the vocabulary error before attempting AI generation', async () => {
+  it('rejects generation when no deck language matches', async () => {
     const german = makeWord('german', { language: 'de', tags: ['de'] });
 
     await expect(
@@ -208,43 +259,12 @@ describe('story generator', () => {
         allowOfflineFallback: false,
       }),
     ).rejects.toThrow(
-      'Add vocabulary in the selected learning language first.',
+      'Add vocabulary in your learning language before generating a story.',
     );
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  const validExercises = [
-    {
-      type: 'comprehension',
-      question: 'Q1?',
-      options: ['A1', 'B1', 'C1', 'D1'],
-      answerIndex: 0,
-      explanation: 'E1',
-    },
-    {
-      type: 'comprehension',
-      question: 'Q2?',
-      options: ['A2', 'B2', 'C2', 'D2'],
-      answerIndex: 1,
-      explanation: 'E2',
-    },
-    {
-      type: 'grammar',
-      question: 'Q3?',
-      options: ['A3', 'B3', 'C3', 'D3'],
-      answerIndex: 2,
-      explanation: 'E3',
-    },
-    {
-      type: 'grammar',
-      question: 'Q4?',
-      options: ['A4', 'B4', 'C4', 'D4'],
-      answerIndex: 3,
-      explanation: 'E4',
-    },
-  ];
-
-  it('rejects AI story when coverage remains below 80% after revision', async () => {
+  it('returns the story with missing words when coverage stays below 100% after revision', async () => {
     setGroqApiKey('test-key');
     const words = [
       makeWord('cat', { example: 'The cat sat.' }),
@@ -254,21 +274,24 @@ describe('story generator', () => {
     fetchMock.mockResolvedValue(
       groqResponse(
         JSON.stringify({
-          ...storyPayload(['The cats chase the dog.', 'Paragraph two.', 'Paragraph three.']),
-          exercises: validExercises,
+          ...storyPayload(),
+          paragraphs: ['The cats chase the dog.', 'Paragraph two.', 'Paragraph three.'],
         }),
       ),
     );
 
-    await expect(
-      generateDailyStory(words, {
-        targetLanguage: 'en',
-        preferredLevel: 'B2',
-      }),
-    ).rejects.toThrow('Story did not cover enough target vocabulary. Please regenerate.');
+    const story = await generateDailyStory(words, {
+      targetLanguage: 'en',
+      preferredLevel: 'B2',
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(story.coveredWords).toEqual(['cat', 'dog']);
+    expect(story.missingWords).toEqual(['bird']);
+    expect(story.coverageRate).toBe(67);
   });
 
-  it('requests one revision when AI coverage is below 80%', async () => {
+  it('retains the initial story when the revision request fails', async () => {
     setGroqApiKey('test-key');
     const words = [
       makeWord('cat', { example: 'The cat sat.' }),
@@ -278,16 +301,41 @@ describe('story generator', () => {
       .mockResolvedValueOnce(
         groqResponse(
           JSON.stringify({
-            ...storyPayload(['The cat slept.', 'Paragraph two.', 'Paragraph three.']),
-            exercises: validExercises,
+            ...storyPayload(),
+          }),
+        ),
+      )
+      .mockRejectedValueOnce(new TypeError('network failed'));
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const story = await generateDailyStory(words, { targetLanguage: 'en' });
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(story.paragraphs[0]).toBe('The cat slept.');
+    expect(story.missingWords).toEqual(['dog']);
+    expect(warnSpy).toHaveBeenCalled();
+    warnSpy.mockRestore();
+  });
+
+  it('requests one revision when AI coverage is below 100%', async () => {
+    setGroqApiKey('test-key');
+    const words = [
+      makeWord('cat', { example: 'The cat sat.' }),
+      makeWord('dog', { example: 'The dog ran.' }),
+    ];
+    fetchMock
+      .mockResolvedValueOnce(
+        groqResponse(
+          JSON.stringify({
+            ...storyPayload(),
           }),
         ),
       )
       .mockResolvedValueOnce(
         groqResponse(
           JSON.stringify({
-            ...storyPayload(['The cat and the dog slept.', 'Paragraph two.', 'Paragraph three.']),
-            exercises: validExercises,
+            ...storyPayload(),
+            paragraphs: ['The cat and the dog slept.', 'Paragraph two.', 'Paragraph three.'],
           }),
         ),
       );
@@ -299,24 +347,100 @@ describe('story generator', () => {
     expect(story.missingWords).toEqual([]);
   });
 
-  it('validates strict 4-exercise story payload', async () => {
+  it('normalizes language codes in the AI prompt', async () => {
     setGroqApiKey('test-key');
     fetchMock.mockResolvedValue(
       groqResponse(
         JSON.stringify({
-          ...storyPayload(['The cat slept.', 'Paragraph two.', 'Paragraph three.']),
-          exercises: validExercises,
+          ...storyPayload(),
         }),
       ),
     );
+
+    await generateDailyStory([makeWord('cat', { example: 'The cat sat.' })], {
+      targetLanguage: 'en-US',
+    });
+
+    const init = fetchMock.mock.calls[0]?.[1];
+    const body = JSON.parse(String(init?.body));
+    expect(body.messages[0].content).toContain('You are a English language tutor');
+    expect(JSON.parse(body.messages[1].content).targetLanguage).toBe('English');
+  });
+
+  it('preserves validated exercise options and answer indices', async () => {
+    setGroqApiKey('test-key');
+    fetchMock.mockResolvedValue(groqResponse(JSON.stringify(storyPayload())));
 
     const story = await generateDailyStory([makeWord('cat', { example: 'The cat sat.' })], {
       targetLanguage: 'en',
     });
 
     expect(story.exercises).toHaveLength(4);
-    expect(story.exercises[0]?.options).toHaveLength(4);
-    expect(story.exercises[0]?.answerIndex).toBe(0);
+    expect(story.exercises.map((exercise) => exercise.answerIndex)).toEqual([0, 1, 2, 3]);
+    expect(story.exercises[3]?.options).toEqual(['A4', 'B4', 'C4', 'D4']);
+    expect(story.exercises.map((exercise) => exercise.id)).toEqual([
+      'ex_1',
+      'ex_2',
+      'ex_3',
+      'ex_4',
+    ]);
+  });
+
+  it('rejects an AI story without three nonempty paragraphs', async () => {
+    setGroqApiKey('test-key');
+    const payload = storyPayload();
+    payload.paragraphs = ['The cat slept.'];
+    fetchMock.mockResolvedValue(groqResponse(JSON.stringify(payload)));
+
+    await expect(
+      generateDailyStory([makeWord('cat', { example: 'The cat sat.' })], {
+        targetLanguage: 'en',
+      }),
+    ).rejects.toThrow('AI returned an invalid story. Please regenerate.');
+  });
+
+  it('rejects invalid AI exercises instead of changing correct answers', async () => {
+    setGroqApiKey('test-key');
+    const invalidExerciseSets = [
+      storyPayload().exercises.map((exercise, index) =>
+        index === 0 ? { ...exercise, answerIndex: 4 } : exercise,
+      ),
+      storyPayload().exercises.map((exercise, index) =>
+        index === 0 ? { ...exercise, options: [...exercise.options, 'Extra'] } : exercise,
+      ),
+      storyPayload().exercises.map((exercise, index) =>
+        index === 0
+          ? { ...exercise, options: ['A1', ' a1 ', 'C1', 'D1'] }
+          : exercise,
+      ),
+      storyPayload().exercises.map((exercise, index) =>
+        index === 0 ? { ...exercise, answerIndex: 1.5 } : exercise,
+      ),
+    ];
+
+    for (const exercises of invalidExerciseSets) {
+      fetchMock.mockResolvedValueOnce(
+        groqResponse(JSON.stringify({ ...storyPayload(), exercises })),
+      );
+      await expect(
+        generateDailyStory([makeWord('cat', { example: 'The cat sat.' })], {
+          targetLanguage: 'en',
+        }),
+      ).rejects.toThrow('AI returned an invalid exercise. Please regenerate.');
+    }
+  });
+
+  it('rejects an AI exercise mix without two grammar exercises', async () => {
+    setGroqApiKey('test-key');
+    const payload = storyPayload();
+    payload.exercises[2]!.type = 'comprehension';
+    fetchMock.mockResolvedValue(groqResponse(JSON.stringify(payload)));
+
+    await expect(
+      generateDailyStory([makeWord('cat', { example: 'The cat sat.' })], {
+        targetLanguage: 'en',
+      }),
+    ).rejects.toThrow('AI returned an invalid exercise mix. Please regenerate.');
   });
 });
 
