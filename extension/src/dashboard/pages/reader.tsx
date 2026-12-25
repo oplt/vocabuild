@@ -3,6 +3,7 @@
 import { useState } from 'react'
 import { FileUp, Plus } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { createNewWordCard } from '@/lib/fsrs'
 import { cn } from '@/lib/utils'
 import { articles, type Word } from '@/lib/vocab-data'
 import { PageHeader, StatusBadge } from '../primitives'
@@ -50,6 +51,7 @@ export function ReaderPage({ words, onAdd }: { words: Word[]; onAdd: (w: Word) =
       lapses: 0,
       source: article.title,
       tags: [],
+      fsrs: createNewWordCard(),
     })
   }
 

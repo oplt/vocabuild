@@ -25,6 +25,7 @@ import {
 
 import {getKeys} from '../lib/direct';
 import {TARGET_LANG_OPTIONS, isTargetLang, loadSettings, saveSettings} from '../lib/settings';
+import {saveUnifiedSettings} from '../lib/settings-repository';
 import type {OpenHistoryDrawerResponse, TargetLang, TestConnectionResponse} from '../lib/types';
 import {isRtlLanguage} from '../theme';
 
@@ -112,9 +113,12 @@ export function Popup() {
         setBusy(true);
         setResult(null);
         try {
-            await saveSettings({...(await loadSettings()), targetLang: lang, enabled});
-            // Keys stay on this computer (local, not sync).
-            await chrome.storage.local.set({groqApiKey: groq.trim(), googleApiKey: google.trim()});
+            await saveUnifiedSettings({
+                translationLanguage: lang,
+                enabled,
+                groqApiKey: groq.trim(),
+                googleApiKey: google.trim(),
+            });
             setResult(await chrome.runtime.sendMessage({type: 'TEST_CONNECTION'}));
         } catch {
             showError('Could not save. Reopen and try again.');

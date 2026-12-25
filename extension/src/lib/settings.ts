@@ -1,4 +1,5 @@
-import { DEFAULT_BASE_URL, isValidBackendUrl, normalizeBaseUrl } from './api';
+import { DEFAULT_BASE_URL } from './api';
+import { loadUnifiedSettings, saveUnifiedSettings } from './settings-repository';
 import { TARGET_LANGS, type Settings, type TargetLang } from './types';
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -39,25 +40,15 @@ export function getTranslationLabel(targetLang: TargetLang): string {
   );
 }
 
-/** Reads popup settings and repairs missing/invalid values with defaults. */
+/** Reads popup settings from the unified settings repository. */
 export async function loadSettings(): Promise<Settings> {
   try {
-    const stored = await chrome.storage.sync.get({
-      targetLang: DEFAULT_SETTINGS.targetLang,
-      apiBaseUrl: DEFAULT_SETTINGS.apiBaseUrl,
-      enabled: DEFAULT_SETTINGS.enabled,
-    });
-    const targetLang = isTargetLang(stored.targetLang)
-      ? stored.targetLang
-      : DEFAULT_SETTINGS.targetLang;
-    const rawBaseUrl =
-      typeof stored.apiBaseUrl === 'string' ? stored.apiBaseUrl : DEFAULT_SETTINGS.apiBaseUrl;
-    const apiBaseUrl = isValidBackendUrl(rawBaseUrl)
-      ? normalizeBaseUrl(rawBaseUrl)
-      : DEFAULT_SETTINGS.apiBaseUrl;
-    const enabled =
-      typeof stored.enabled === 'boolean' ? stored.enabled : DEFAULT_SETTINGS.enabled;
-    return { targetLang, apiBaseUrl, enabled };
+    const unified = await loadUnifiedSettings();
+    return {
+      targetLang: unified.translationLanguage,
+      apiBaseUrl: unified.apiBaseUrl,
+      enabled: unified.enabled,
+    };
   } catch (error) {
     console.warn('[Vocabuild] Could not read settings; using defaults.', error);
     return { ...DEFAULT_SETTINGS };
@@ -65,13 +56,12 @@ export async function loadSettings(): Promise<Settings> {
 }
 
 export async function saveSettings(settings: Settings): Promise<void> {
-  const normalized: Settings = {
-    targetLang: isTargetLang(settings.targetLang)
+  await saveUnifiedSettings({
+    translationLanguage: isTargetLang(settings.targetLang)
       ? settings.targetLang
       : DEFAULT_SETTINGS.targetLang,
-    apiBaseUrl: normalizeBaseUrl(settings.apiBaseUrl) || DEFAULT_SETTINGS.apiBaseUrl,
+    apiBaseUrl: settings.apiBaseUrl || DEFAULT_SETTINGS.apiBaseUrl,
     enabled:
       typeof settings.enabled === 'boolean' ? settings.enabled : DEFAULT_SETTINGS.enabled,
-  };
-  await chrome.storage.sync.set(normalized);
+  });
 }

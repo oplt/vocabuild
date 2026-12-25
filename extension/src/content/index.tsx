@@ -1,4 +1,4 @@
-import { loadSettings } from '../lib/settings';
+import { isHostExcluded, loadUnifiedSettings } from '../lib/settings-repository';
 import type { OpenHistoryDrawerResponse } from '../lib/types';
 import { isEditableTarget } from './selection';
 
@@ -9,8 +9,14 @@ function onMouseUp(event: MouseEvent): void {
   if (event.button !== 0 || isEditableTarget(event)) return;
   window.setTimeout(() => {
     if (!window.getSelection()?.toString().trim()) return;
-    void loadSettings().then((settings) => {
-      if (!settings.enabled || contentLoaded) return;
+    void loadUnifiedSettings().then((settings) => {
+      if (
+        !settings.enabled ||
+        isHostExcluded(window.location.hostname, settings.excludedDomains) ||
+        contentLoaded
+      ) {
+        return;
+      }
       if (!window.getSelection()?.toString().trim()) return;
       document.removeEventListener('mouseup', onMouseUp, true);
       import('./ContentScript')

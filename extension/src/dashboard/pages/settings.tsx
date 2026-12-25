@@ -3,16 +3,33 @@
 import { useEffect, useState } from 'react'
 import { useAppTheme } from '@/components/AppThemeProvider'
 import { Button } from '@/components/ui/button'
-import { cn } from '@/lib/utils'
-import { useExtensionStorage } from '@/hooks/use-extension-storage'
 import { extensionStorage } from '@/lib/extension-storage'
+import { TARGET_LANG_OPTIONS, isTargetLang } from '@/lib/settings'
+import {
+  normalizeExcludedDomains,
+  type AIProviderId,
+  type UnifiedSettings,
+} from '@/lib/settings-repository'
+import { cn } from '@/lib/utils'
 import type { ThemeMode } from '@/theme'
 import { PageHeader, Panel } from '../primitives'
 
 const fieldClass =
   'h-9 w-full rounded-md border bg-input/20 px-3 text-sm focus-visible:outline-2 focus-visible:outline-ring'
 
-function Toggle({ id, label, description, checked, onChange }: { id: string; label: string; description: string; checked: boolean; onChange: (v: boolean) => void }) {
+function Toggle({
+  id,
+  label,
+  description,
+  checked,
+  onChange,
+}: {
+  id: string
+  label: string
+  description: string
+  checked: boolean
+  onChange: (v: boolean) => void
+}) {
   return (
     <div className="flex items-start justify-between gap-4 py-3">
       <div>
@@ -25,28 +42,21 @@ function Toggle({ id, label, description, checked, onChange }: { id: string; lab
         aria-checked={checked}
         aria-labelledby={`${id}-label`}
         onClick={() => onChange(!checked)}
-        className={cn('relative h-5 w-9 shrink-0 rounded-full transition-colors', checked ? 'bg-primary' : 'bg-secondary')}
+        className={cn(
+          'relative h-5 w-9 shrink-0 rounded-full transition-colors',
+          checked ? 'bg-primary' : 'bg-secondary',
+        )}
       >
-        <span className={cn('absolute top-0.5 left-0.5 size-4 rounded-full bg-foreground transition-transform', checked && 'translate-x-4')} />
+        <span
+          className={cn(
+            'absolute top-0.5 left-0.5 size-4 rounded-full bg-foreground transition-transform',
+            checked && 'translate-x-4',
+          )}
+        />
       </button>
     </div>
   )
 }
-
-export const defaultPreferences = {
-  target: 'nl',
-  native: 'en',
-  level: 'B2',
-  goal: 30,
-  provider: 'openai',
-  model: 'gpt-5-mini',
-  localOnly: true,
-  sendContext: false,
-  autoCapture: true,
-  analytics: false,
-}
-
-export type Preferences = typeof defaultPreferences
 
 export const languageLabels: Record<string, string> = {
   nl: 'Dutch',
@@ -57,33 +67,40 @@ export const languageLabels: Record<string, string> = {
 }
 
 export function SettingsPage({
-  prefs: storedPrefs,
+  settings: storedSettings,
   onSave,
   onResetVocabulary,
+  onLoadDemoVocabulary,
 }: {
-  prefs: Preferences
-  onSave: (prefs: Preferences) => Promise<unknown>
+  settings: UnifiedSettings
+  onSave: (next: UnifiedSettings) => Promise<unknown>
   onResetVocabulary: () => Promise<unknown>
+  onLoadDemoVocabulary: () => Promise<unknown>
 }) {
   const { mode: themeMode, setMode: setThemeMode } = useAppTheme()
-  const [prefs, setPrefs] = useState<Preferences>(storedPrefs)
-  const [storedApiKey, setStoredApiKey, apiKeyLoading] = useExtensionStorage('apiKey', '')
-  const [apiKey, setApiKey] = useState<string | null>(null)
+  const [draft, setDraft] = useState<UnifiedSettings>(storedSettings)
+  const [excludedText, setExcludedText] = useState(() => storedSettings.excludedDomains.join(', '))
   const [status, setStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle')
 
   useEffect(() => {
-    setPrefs(storedPrefs)
-  }, [storedPrefs])
-  const set = <K extends keyof Preferences>(key: K, value: Preferences[K]) => {
-    setPrefs((p) => ({ ...p, [key]: value }))
+    setDraft(storedSettings)
+    setExcludedText(storedSettings.excludedDomains.join(', '))
+  }, [storedSettings])
+
+  const set = <K extends keyof UnifiedSettings>(key: K, value: UnifiedSettings[K]) => {
+    setDraft((prev) => ({ ...prev, [key]: value }))
     setStatus('idle')
   }
 
   const save = async () => {
     setStatus('saving')
     try {
-      await onSave({ ...prefs, goal: Math.min(200, Math.max(5, Math.round(prefs.goal) || 30)) })
-      if (apiKey !== null) await setStoredApiKey(apiKey.trim())
+      const excludedDomains = normalizeExcludedDomains(excludedText.split(/[\n,]+/))
+      await onSave({
+        ...draft,
+        theme: themeMode,
+        excludedDomains,
+      })
       setStatus('saved')
     } catch {
       setStatus('error')
@@ -92,19 +109,54 @@ export function SettingsPage({
 
   return (
     <div>
-      <PageHeader title="Settings" description="Preferences, AI providers and privacy controls for this browser profile." />
+      <PageHeader
+        title="Settings"
+        description="Unified configuration for languages, AI providers, appearance, pronunciation, FSRS, and website exclusions."
+      />
 
       <div className="flex max-w-3xl flex-col gap-4">
-        <Panel title="Learning preferences">
+        <Panel title="Learning & appearance">
           <div className="grid gap-4 sm:grid-cols-2">
             <label className="flex flex-col gap-1.5 text-sm">
-              Target language
-              <select className={fieldClass} value={prefs.target} onChange={(e) => set('target', e.target.value)}>
+              Learning language
+              <select
+                className={fieldClass}
+                value={draft.learningLanguage}
+                onChange={(e) => set('learningLanguage', e.target.value)}
+              >
                 <option value="nl">Dutch</option>
                 <option value="de">German</option>
                 <option value="es">Spanish</option>
                 <option value="fr">French</option>
                 <option value="ar">Arabic (RTL)</option>
+              </select>
+            </label>
+            <label className="flex flex-col gap-1.5 text-sm">
+              Translation language
+              <select
+                className={fieldClass}
+                value={draft.translationLanguage}
+                onChange={(e) =>
+                  isTargetLang(e.target.value) && set('translationLanguage', e.target.value)
+                }
+              >
+                {TARGET_LANG_OPTIONS.map((o) => (
+                  <option key={o.value} value={o.value}>
+                    {o.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="flex flex-col gap-1.5 text-sm">
+              Level (CEFR)
+              <select
+                className={fieldClass}
+                value={draft.level}
+                onChange={(e) => set('level', e.target.value)}
+              >
+                {['A1', 'A2', 'B1', 'B2', 'C1', 'C2'].map((l) => (
+                  <option key={l}>{l}</option>
+                ))}
               </select>
             </label>
             <label className="flex flex-col gap-1.5 text-sm">
@@ -120,31 +172,29 @@ export function SettingsPage({
               </select>
             </label>
             <label className="flex flex-col gap-1.5 text-sm">
-              Native language
-              <select className={fieldClass} value={prefs.native} onChange={(e) => set('native', e.target.value)}>
-                <option value="en">English</option>
-                <option value="tr">Turkish</option>
-                <option value="de">German</option>
-              </select>
-            </label>
-            <label className="flex flex-col gap-1.5 text-sm">
-              Level
-              <select className={fieldClass} value={prefs.level} onChange={(e) => set('level', e.target.value)}>
-                {['A1', 'A2', 'B1', 'B2', 'C1', 'C2'].map((l) => <option key={l}>{l}</option>)}
-              </select>
-            </label>
-            <label className="flex flex-col gap-1.5 text-sm">
               Daily review goal
-              <input type="number" min={5} max={200} className={fieldClass} value={prefs.goal} onChange={(e) => set('goal', Number(e.target.value))} />
+              <input
+                type="number"
+                min={5}
+                max={200}
+                className={fieldClass}
+                value={draft.dailyGoal}
+                onChange={(e) => set('dailyGoal', Number(e.target.value))}
+              />
             </label>
           </div>
         </Panel>
 
-        <Panel title="AI provider">
+        <Panel title="AI providers & credentials">
           <div className="grid gap-4 sm:grid-cols-2">
             <label className="flex flex-col gap-1.5 text-sm">
               Provider
-              <select className={fieldClass} value={prefs.provider} onChange={(e) => set('provider', e.target.value)}>
+              <select
+                className={fieldClass}
+                value={draft.aiProvider}
+                onChange={(e) => set('aiProvider', e.target.value as AIProviderId)}
+              >
+                <option value="groq">Groq</option>
                 <option value="openai">OpenAI</option>
                 <option value="anthropic">Anthropic</option>
                 <option value="google">Google</option>
@@ -153,34 +203,157 @@ export function SettingsPage({
             </label>
             <label className="flex flex-col gap-1.5 text-sm">
               Model
-              <input className={fieldClass} value={prefs.model} onChange={(e) => set('model', e.target.value)} />
+              <input
+                className={fieldClass}
+                value={draft.aiModel}
+                onChange={(e) => set('aiModel', e.target.value)}
+              />
             </label>
-            {prefs.provider !== 'local' && (
+            <label className="flex flex-col gap-1.5 text-sm sm:col-span-2">
+              Groq API key (used by Lookup, Daily Story & Writing Feedback)
+              <input
+                type="password"
+                autoComplete="off"
+                placeholder="gsk_…"
+                className={fieldClass}
+                value={draft.groqApiKey}
+                onChange={(e) => set('groqApiKey', e.target.value)}
+              />
+            </label>
+            <label className="flex flex-col gap-1.5 text-sm sm:col-span-2">
+              Google Translate API key (optional)
+              <input
+                type="password"
+                autoComplete="off"
+                placeholder="AIza…"
+                className={fieldClass}
+                value={draft.googleApiKey}
+                onChange={(e) => set('googleApiKey', e.target.value)}
+              />
+            </label>
+            {draft.aiProvider !== 'groq' && draft.aiProvider !== 'local' && (
               <label className="flex flex-col gap-1.5 text-sm sm:col-span-2">
-                API key
+                {draft.aiProvider} API key
                 <input
                   type="password"
                   autoComplete="off"
-                  placeholder={apiKeyLoading ? 'Loading…' : 'sk-…'}
+                  placeholder="sk-…"
                   className={fieldClass}
-                  value={apiKey ?? storedApiKey}
-                  onChange={(e) => {
-                    setApiKey(e.target.value)
-                    setStatus('idle')
-                  }}
+                  value={draft.providerApiKey}
+                  onChange={(e) => set('providerApiKey', e.target.value)}
                 />
-                <span className="text-xs text-muted-foreground">Stored in chrome.storage.local on this device. Never synced or sent to Vocabuild.</span>
               </label>
             )}
           </div>
+          <p className="mt-2 text-xs text-muted-foreground">
+            Credentials are stored locally in this browser profile only and shared across Popup, Lookup, Story, and Writing Feedback.
+          </p>
         </Panel>
 
-        <Panel title="Privacy">
+        <Panel title="Pronunciation & FSRS scheduler">
+          <div className="grid gap-4 sm:grid-cols-2">
+            <label className="flex flex-col gap-1.5 text-sm">
+              Speech rate ({draft.pronunciationRate.toFixed(1)}x)
+              <input
+                type="range"
+                min={0.5}
+                max={1.5}
+                step={0.1}
+                value={draft.pronunciationRate}
+                onChange={(e) => set('pronunciationRate', Number(e.target.value))}
+              />
+            </label>
+            <label className="flex flex-col gap-1.5 text-sm">
+              FSRS target retention ({Math.round(draft.fsrsDesiredRetention * 100)}%)
+              <input
+                type="range"
+                min={0.75}
+                max={0.97}
+                step={0.01}
+                value={draft.fsrsDesiredRetention}
+                onChange={(e) => set('fsrsDesiredRetention', Number(e.target.value))}
+              />
+            </label>
+            <label className="flex flex-col gap-1.5 text-sm">
+              Maximum interval (days)
+              <input
+                type="number"
+                min={30}
+                max={36500}
+                className={fieldClass}
+                value={draft.fsrsMaximumInterval}
+                onChange={(e) => set('fsrsMaximumInterval', Number(e.target.value))}
+              />
+            </label>
+          </div>
+          <div className="mt-2 divide-y">
+            <Toggle
+              id="autoplay"
+              label="Auto-play pronunciation"
+              description="Speak the word automatically when a flashcard or lookup opens."
+              checked={draft.pronunciationAutoPlay}
+              onChange={(v) => set('pronunciationAutoPlay', v)}
+            />
+            <Toggle
+              id="fuzz"
+              label="FSRS interval fuzzing"
+              description="Slightly spread review intervals to avoid large card clusters on the same day."
+              checked={draft.fsrsEnableFuzz}
+              onChange={(v) => set('fsrsEnableFuzz', v)}
+            />
+          </div>
+        </Panel>
+
+        <Panel title="Website exclusions & privacy">
+          <label className="mb-3 flex flex-col gap-1.5 text-sm">
+            Excluded domains (comma or newline separated)
+            <textarea
+              rows={2}
+              placeholder="docs.google.com, mail.google.com"
+              className="w-full rounded-md border bg-input/20 p-3 text-sm focus-visible:outline-2 focus-visible:outline-ring"
+              value={excludedText}
+              onChange={(e) => {
+                setExcludedText(e.target.value)
+                setStatus('idle')
+              }}
+            />
+          </label>
           <div className="divide-y">
-            <Toggle id="local" label="Keep data on this device" description="Vocabulary and reading history stay in local extension storage." checked={prefs.localOnly} onChange={(v) => set('localOnly', v)} />
-            <Toggle id="context" label="Send page context to AI" description="Include the surrounding sentence when asking for definitions." checked={prefs.sendContext} onChange={(v) => set('sendContext', v)} />
-            <Toggle id="capture" label="Auto-capture highlighted words" description="Save words when you double-click them on any site." checked={prefs.autoCapture} onChange={(v) => set('autoCapture', v)} />
-            <Toggle id="analytics" label="Share anonymous usage stats" description="Helps improve scheduling. No words or text are included." checked={prefs.analytics} onChange={(v) => set('analytics', v)} />
+            <Toggle
+              id="enabled"
+              label="Enable lookup on websites"
+              description="Master toggle for the in-page selection popup."
+              checked={draft.enabled}
+              onChange={(v) => set('enabled', v)}
+            />
+            <Toggle
+              id="local"
+              label="Keep data on this device"
+              description="Vocabulary and reading history stay in local extension storage."
+              checked={draft.localOnly}
+              onChange={(v) => set('localOnly', v)}
+            />
+            <Toggle
+              id="context"
+              label="Send page context to AI"
+              description="Include the surrounding sentence when asking for definitions."
+              checked={draft.sendContext}
+              onChange={(v) => set('sendContext', v)}
+            />
+            <Toggle
+              id="capture"
+              label="Auto-capture highlighted words"
+              description="Save words when you double-click them on any site."
+              checked={draft.autoCapture}
+              onChange={(v) => set('autoCapture', v)}
+            />
+            <Toggle
+              id="analytics"
+              label="Share anonymous usage stats"
+              description="Helps improve scheduling. No words or text are included."
+              checked={draft.analytics}
+              onChange={(v) => set('analytics', v)}
+            />
           </div>
         </Panel>
 
@@ -191,14 +364,28 @@ export function SettingsPage({
                 ? 'Saved in chrome.storage.local for this browser profile.'
                 : 'Running outside the extension — data is saved in this browser’s localStorage instead.'}
             </p>
-            <Button
-              variant="outline"
-              onClick={() => {
-                if (window.confirm('Replace your saved vocabulary with the sample set?')) onResetVocabulary()
-              }}
-            >
-              Reset vocabulary
-            </Button>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                variant="outline"
+                onClick={() => {
+                  if (window.confirm('Load the optional sample vocabulary into your deck?')) {
+                    void onLoadDemoVocabulary()
+                  }
+                }}
+              >
+                Load demo data
+              </Button>
+              <Button
+                variant="outline"
+                onClick={() => {
+                  if (window.confirm('Clear all saved vocabulary? This cannot be undone.')) {
+                    void onResetVocabulary()
+                  }
+                }}
+              >
+                Clear vocabulary
+              </Button>
+            </div>
           </div>
         </Panel>
 
@@ -206,7 +393,10 @@ export function SettingsPage({
           <Button onClick={save} disabled={status === 'saving'}>
             {status === 'saving' ? 'Saving…' : 'Save settings'}
           </Button>
-          <p role="status" className={cn('text-sm', status === 'error' ? 'text-destructive' : 'text-mastered')}>
+          <p
+            role="status"
+            className={cn('text-sm', status === 'error' ? 'text-destructive' : 'text-mastered')}
+          >
             {status === 'saved' && 'Settings saved'}
             {status === 'error' && 'Could not save settings'}
           </p>

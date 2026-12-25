@@ -1,0 +1,662 @@
+import type { Table } from 'dexie';
+
+import { extensionStorage } from './extension-storage';
+import {
+  buildWordIdentityKey,
+  getWordIdentityKey,
+  normalizeWord,
+  type FSRSReviewLogEntry,
+} from './fsrs';
+import {
+  addDailyReview,
+  emptyDailyStats,
+  getLocalDatabase,
+  removeDailyReview,
+  toReviewRow,
+  type WordRow,
+} from './local-database';
+import { ensureReviewHistoryReady } from './review-history';
+import {
+  VOCAB_REVISION_KEY,
+  type SerializedFSRSCard,
+  type Word,
+  type WordStatus,
+} from './vocab-data';
+
+const LEGACY_WORDS_KEY = 'words';
+const LEGACY_MIGRATION_MARKER = 'legacy-words-migrated';
+const MAX_TAGS = 50;
+
+const PART_OF_SPEECH: ReadonlySet<string> = new Set([
+  'noun',
+  'verb',
+  'adjective',
+  'adverb',
+  'phrase',
+  'unknown',
+]);
+const WORD_STATUSES: ReadonlySet<string> = new Set(['new', 'learning', 'mastered']);
+
+export type StoredWord = WordRow;
+
+let migrationPromise: Promise<void> | null = null;
+
+function getDatabase() {
+  return getLocalDatabase();
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function readFiniteNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
+}
+
+function readRequiredString(value: unknown, maxLength: number): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed ? trimmed.slice(0, maxLength) : null;
+}
+
+/**
+ * Returns `undefined` when the field is absent/empty, `null` when the input is
+ * malformed, and the trimmed string otherwise.
+ */
+function readOptionalString(value: unknown, maxLength: number): string | null | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed ? trimmed.slice(0, maxLength) : undefined;
+}
+
+function parsePartOfSpeech(value: unknown): Word['partOfSpeech'] | null {
+  if (typeof value !== 'string' || !PART_OF_SPEECH.has(value)) return null;
+  return value as Word['partOfSpeech'];
+}
+
+function parseWordStatus(value: unknown): WordStatus | null {
+  if (typeof value !== 'string' || !WORD_STATUSES.has(value)) return null;
+  return value as WordStatus;
+}
+
+function parseTags(value: unknown, strict: boolean): string[] | null {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) return strict ? null : [];
+
+  const tags: string[] = [];
+  for (const item of value) {
+    if (typeof item !== 'string') {
+      if (strict) return null;
+      continue;
+    }
+    const tag = item.trim().slice(0, 100);
+    if (tag && !tags.includes(tag)) tags.push(tag);
+    if (tags.length >= MAX_TAGS) break;
+  }
+  return tags;
+}
+
+function parseExample(value: unknown): string | null {
+  if (value === undefined) return '';
+  if (typeof value !== 'string') return null;
+  return value.trim().slice(0, 5000);
+}
+
+function parseSerializedCard(value: unknown): SerializedFSRSCard | null | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (!isRecord(value)) return null;
+
+  const dueRaw = value.due;
+  if (typeof dueRaw !== 'string' || !Number.isFinite(Date.parse(dueRaw))) return null;
+
+  const stability = readFiniteNumber(value.stability);
+  const difficulty = readFiniteNumber(value.difficulty);
+  const scheduledDays = readFiniteNumber(value.scheduled_days);
+  const learningSteps = readFiniteNumber(value.learning_steps);
+  const reps = readFiniteNumber(value.reps);
+  const lapses = readFiniteNumber(value.lapses);
+  const state = readFiniteNumber(value.state);
+  if (
+    stability === null ||
+    difficulty === null ||
+    scheduledDays === null ||
+    learningSteps === null ||
+    reps === null ||
+    lapses === null ||
+    state === null ||
+    !Number.isInteger(state) ||
+    state < 0 ||
+    state > 3
+  ) {
+    return null;
+  }
+
+  let lastReview: string | undefined;
+  if (value.last_review !== undefined && value.last_review !== null) {
+    if (
+      typeof value.last_review !== 'string' ||
+      !Number.isFinite(Date.parse(value.last_review))
+    ) {
+      return null;
+    }
+    lastReview = new Date(value.last_review).toISOString();
+  }
+
+  return {
+    due: new Date(dueRaw).toISOString(),
+    stability,
+    difficulty,
+    scheduled_days: scheduledDays,
+    learning_steps: learningSteps,
+    reps,
+    lapses,
+    state,
+    ...(lastReview ? { last_review: lastReview } : {}),
+  };
+}
+
+/**
+ * Strict parser for payloads received from content scripts or other external
+ * boundaries. Returns `null` when any required field is missing or malformed.
+ */
+function sanitizeWordPayload(value: unknown): Word | null {
+  if (!isRecord(value)) return null;
+
+  const id = readRequiredString(value.id, 200);
+  const term = readRequiredString(value.term, 200);
+  const translation = readRequiredString(value.translation, 1000);
+  const partOfSpeech = parsePartOfSpeech(value.partOfSpeech);
+  const example = parseExample(value.example);
+  const status = parseWordStatus(value.status);
+  const strengthRaw = readFiniteNumber(value.strength);
+  const dueInDaysRaw = readFiniteNumber(value.dueInDays);
+  const lapsesRaw = readFiniteNumber(value.lapses);
+  const sourceRaw = typeof value.source === 'string' ? value.source.trim().slice(0, 300) : null;
+  const tags = parseTags(value.tags, true);
+
+  if (
+    !id ||
+    !term ||
+    !translation ||
+    !partOfSpeech ||
+    example === null ||
+    !status ||
+    strengthRaw === null ||
+    dueInDaysRaw === null ||
+    lapsesRaw === null ||
+    sourceRaw === null ||
+    tags === null
+  ) {
+    return null;
+  }
+
+  const definition = readOptionalString(value.definition, 2000);
+  const sense = readOptionalString(value.sense, 2000);
+  const exampleTranslation = readOptionalString(value.exampleTranslation, 5000);
+  const language = readOptionalString(value.language, 64);
+  const targetLanguage = readOptionalString(value.targetLanguage, 64);
+  const identityKey = readOptionalString(value.identityKey, 1000);
+  const fsrs = parseSerializedCard(value.fsrs);
+
+  if (
+    definition === null ||
+    sense === null ||
+    exampleTranslation === null ||
+    language === null ||
+    targetLanguage === null ||
+    identityKey === null ||
+    fsrs === null
+  ) {
+    return null;
+  }
+
+  return {
+    id,
+    term,
+    translation,
+    ...(definition !== undefined ? { definition } : {}),
+    ...(sense !== undefined ? { sense } : {}),
+    partOfSpeech,
+    example,
+    ...(exampleTranslation !== undefined ? { exampleTranslation } : {}),
+    ...(language !== undefined ? { language } : {}),
+    ...(targetLanguage !== undefined ? { targetLanguage } : {}),
+    ...(identityKey !== undefined ? { identityKey } : {}),
+    status,
+    strength: clamp(strengthRaw, 0, 100),
+    dueInDays: Math.max(0, Math.round(dueInDaysRaw)),
+    lapses: Math.max(0, Math.floor(lapsesRaw)),
+    source: sourceRaw || 'Manual',
+    tags,
+    ...(fsrs !== undefined ? { fsrs } : {}),
+  };
+}
+
+/** Accepts older, less strictly shaped records already stored by Vocabuild. */
+function parseLegacyWord(value: unknown, index: number, now: number): Word | null {
+  if (!isRecord(value)) return null;
+
+  const term = typeof value.term === 'string' ? value.term.trim().slice(0, 200) : '';
+  if (!term) return null;
+
+  const rawId = typeof value.id === 'string' ? value.id.trim().slice(0, 200) : '';
+  const id = rawId || `legacy_${now}_${index}`;
+  const translation =
+    typeof value.translation === 'string' && value.translation.trim()
+      ? value.translation.trim().slice(0, 1000)
+      : '—';
+  const partOfSpeech = parsePartOfSpeech(value.partOfSpeech) ?? 'unknown';
+  const status = parseWordStatus(value.status) ?? 'new';
+  const example = typeof value.example === 'string' ? value.example.trim().slice(0, 5000) : '';
+  const strength = clamp(readFiniteNumber(value.strength) ?? 0, 0, 100);
+  const dueInDays = Math.max(0, Math.round(readFiniteNumber(value.dueInDays) ?? 0));
+  const lapses = Math.max(0, Math.floor(readFiniteNumber(value.lapses) ?? 0));
+  const source =
+    typeof value.source === 'string' && value.source.trim()
+      ? value.source.trim().slice(0, 300)
+      : 'Manual';
+  const tags = parseTags(value.tags, false) ?? [];
+
+  const optional = (raw: unknown, maxLength: number): string | undefined =>
+    typeof raw === 'string' && raw.trim() ? raw.trim().slice(0, maxLength) : undefined;
+
+  const definition = optional(value.definition, 2000);
+  const sense = optional(value.sense, 2000);
+  const exampleTranslation = optional(value.exampleTranslation, 5000);
+  const language = optional(value.language, 64);
+  const targetLanguage = optional(value.targetLanguage, 64);
+  const identityKey = optional(value.identityKey, 1000);
+  const fsrs = parseSerializedCard(value.fsrs) ?? undefined;
+
+  return {
+    id,
+    term,
+    translation,
+    ...(definition !== undefined ? { definition } : {}),
+    ...(sense !== undefined ? { sense } : {}),
+    partOfSpeech,
+    example,
+    ...(exampleTranslation !== undefined ? { exampleTranslation } : {}),
+    ...(language !== undefined ? { language } : {}),
+    ...(targetLanguage !== undefined ? { targetLanguage } : {}),
+    ...(identityKey !== undefined ? { identityKey } : {}),
+    status,
+    strength,
+    dueInDays,
+    lapses,
+    source,
+    tags,
+    ...(fsrs ? { fsrs } : {}),
+  };
+}
+
+export function parseWordPayload(value: unknown): Word | null {
+  return sanitizeWordPayload(value);
+}
+
+/**
+ * Canonical identity for a record whose editable semantic fields may have
+ * changed (for example, a term edited in the vocabulary table).
+ */
+function deriveIdentityKey(word: Word): string {
+  return buildWordIdentityKey({
+    sourceLanguage: word.language,
+    targetLanguage: word.targetLanguage,
+    lemma: word.term,
+    sense: word.sense ?? word.definition ?? word.translation,
+  });
+}
+
+function toStoredWord(
+  word: Word,
+  identityKey: string,
+  createdAt: number,
+  updatedAt: number,
+  now: Date,
+): StoredWord {
+  const normalized = normalizeWord({ ...word, identityKey }, now);
+  return {
+    ...normalized,
+    identityKey,
+    createdAt,
+    updatedAt,
+  };
+}
+
+function toPublicWord(record: StoredWord): Word {
+  const { createdAt, updatedAt, ...word } = record;
+  void createdAt;
+  void updatedAt;
+  return word;
+}
+
+async function nextCreatedAt(words: Table<StoredWord, string>, now: number): Promise<number> {
+  const newest = await words.orderBy('createdAt').last();
+  return Math.max(now, newest ? newest.createdAt + 1 : now);
+}
+
+async function ensureUniqueId(words: Table<StoredWord, string>, baseId: string): Promise<string> {
+  if (!(await words.get(baseId))) return baseId;
+  let suffix = 1;
+  let candidate = `${baseId}_${suffix}`;
+  while (await words.get(candidate)) {
+    suffix += 1;
+    candidate = `${baseId}_${suffix}`;
+  }
+  return candidate;
+}
+
+async function notifyVocabularyChange(): Promise<void> {
+  const revision = `${Date.now()}:${Math.random().toString(36).slice(2, 10)}`;
+  try {
+    await extensionStorage.set(VOCAB_REVISION_KEY, revision);
+  } catch (error) {
+    console.warn('[Vocabuild] Could not publish vocabulary revision.', error);
+  }
+}
+
+async function migrateLegacyWords(): Promise<void> {
+  const db = getDatabase();
+  const legacyRaw = await extensionStorage.get<unknown>(LEGACY_WORDS_KEY, null);
+  let migrated = 0;
+
+  await db.transaction('rw', db.meta, db.words, async () => {
+    if (await db.meta.get(LEGACY_MIGRATION_MARKER)) return;
+
+    const now = Date.now();
+    const records: StoredWord[] = [];
+    if (Array.isArray(legacyRaw)) {
+      const seen = new Set<string>();
+      legacyRaw.forEach((entry, index) => {
+        const parsed = parseLegacyWord(entry, index, now);
+        if (!parsed) return;
+        const identityKey = getWordIdentityKey(parsed);
+        if (seen.has(identityKey)) return;
+        seen.add(identityKey);
+        const createdAt = now - records.length;
+        records.push(
+          toStoredWord(parsed, identityKey, createdAt, now, new Date(now)),
+        );
+      });
+    }
+
+    if (records.length > 0) {
+      await db.words.bulkPut(records);
+      migrated = records.length;
+    }
+    await db.meta.put({ key: LEGACY_MIGRATION_MARKER, value: now });
+  });
+
+  if (legacyRaw !== null) {
+    try {
+      await extensionStorage.remove(LEGACY_WORDS_KEY);
+    } catch (error) {
+      console.warn('[Vocabuild] Could not remove legacy vocabulary storage.', error);
+    }
+  }
+
+  if (migrated > 0) await notifyVocabularyChange();
+}
+
+function ensureMigrated(): Promise<void> {
+  if (!migrationPromise) {
+    migrationPromise = migrateLegacyWords().catch((error: unknown) => {
+      migrationPromise = null;
+      throw error;
+    });
+  }
+  return migrationPromise;
+}
+
+export async function listWords(): Promise<Word[]> {
+  await ensureMigrated();
+  const db = getDatabase();
+  const rows = await db.words.orderBy('createdAt').reverse().toArray();
+  return rows.map((row) => normalizeWord(toPublicWord(row)));
+}
+
+export async function addWord(input: Word): Promise<Word> {
+  const parsed = sanitizeWordPayload(input);
+  if (!parsed) throw new Error('Invalid vocabulary word.');
+
+  await ensureMigrated();
+  const db = getDatabase();
+  const saved = await db.transaction('rw', db.words, async () => {
+    const now = Date.now();
+    const identityKey = deriveIdentityKey(parsed);
+    const createdAt = await nextCreatedAt(db.words, now);
+    const id = await ensureUniqueId(db.words, parsed.id);
+    const record = toStoredWord(
+      { ...parsed, id },
+      identityKey,
+      createdAt,
+      now,
+      new Date(now),
+    );
+    await db.words.add(record);
+    return record;
+  });
+
+  await notifyVocabularyChange();
+  return toPublicWord(saved);
+}
+
+export async function updateWord(input: Word): Promise<Word | null> {
+  const parsed = sanitizeWordPayload(input);
+  if (!parsed) throw new Error('Invalid vocabulary word.');
+
+  await ensureMigrated();
+  const db = getDatabase();
+  const saved = await db.transaction('rw', db.words, async () => {
+    const existing = await db.words.get(parsed.id);
+    if (!existing) return null;
+
+    const now = Date.now();
+    const identityKey = deriveIdentityKey(parsed);
+    const record = toStoredWord(parsed, identityKey, existing.createdAt, now, new Date(now));
+    await db.words.put(record);
+    return record;
+  });
+
+  if (!saved) return null;
+  await notifyVocabularyChange();
+  return toPublicWord(saved);
+}
+
+export async function removeWord(id: string): Promise<void> {
+  const trimmedId = id.trim();
+  if (!trimmedId) return;
+
+  await ensureMigrated();
+  const db = getDatabase();
+  const removed = await db.transaction('rw', db.words, async () => {
+    const existing = await db.words.get(trimmedId);
+    if (!existing) return false;
+    await db.words.delete(trimmedId);
+    return true;
+  });
+
+  if (removed) await notifyVocabularyChange();
+}
+
+export async function isWordSaved(identityKey: string): Promise<boolean> {
+  const key = identityKey.trim();
+  if (!key) return false;
+
+  await ensureMigrated();
+  const db = getDatabase();
+  return (await db.words.where('identityKey').equals(key).count()) > 0;
+}
+
+export interface ToggleWordResult {
+  saved: boolean;
+  word?: Word;
+}
+
+export async function toggleWordSaved(
+  input: Word,
+  identityKey?: string,
+): Promise<ToggleWordResult> {
+  const parsed = sanitizeWordPayload(input);
+  if (!parsed) throw new Error('Invalid vocabulary word.');
+
+  const key = (identityKey !== undefined ? identityKey : deriveIdentityKey(parsed)).trim();
+  if (!key) throw new Error('Missing word identity key.');
+
+  await ensureMigrated();
+  const db = getDatabase();
+  const result = await db.transaction('rw', db.words, async (): Promise<ToggleWordResult> => {
+    const matches = await db.words.where('identityKey').equals(key).toArray();
+    if (matches.length > 0) {
+      await db.words.bulkDelete(matches.map((match) => match.id));
+      return { saved: false };
+    }
+
+    const now = Date.now();
+    const createdAt = await nextCreatedAt(db.words, now);
+    const id = await ensureUniqueId(db.words, parsed.id);
+    const record = toStoredWord(
+      { ...parsed, id },
+      key,
+      createdAt,
+      now,
+      new Date(now),
+    );
+    await db.words.add(record);
+    return { saved: true, word: toPublicWord(record) };
+  });
+
+  await notifyVocabularyChange();
+  return result;
+}
+
+export async function clearVocabulary(): Promise<void> {
+  await ensureMigrated();
+  const db = getDatabase();
+  await db.transaction('rw', db.words, async () => {
+    await db.words.clear();
+  });
+  await notifyVocabularyChange();
+}
+
+export async function replaceAllWords(inputs: readonly Word[]): Promise<void> {
+  const parsedWords: Word[] = [];
+  for (const input of inputs) {
+    const parsed = sanitizeWordPayload(input);
+    if (!parsed) throw new Error('Invalid vocabulary word.');
+    parsedWords.push(parsed);
+  }
+
+  await ensureMigrated();
+  const db = getDatabase();
+  const now = Date.now();
+  const records = parsedWords.map((word, index) =>
+    toStoredWord(
+      word,
+      deriveIdentityKey(word),
+      now - index,
+      now,
+      new Date(now),
+    ),
+  );
+
+  await db.transaction('rw', db.words, async () => {
+    await db.words.clear();
+    if (records.length > 0) await db.words.bulkPut(records);
+  });
+  await notifyVocabularyChange();
+}
+
+export interface ReviewUpdate {
+  /** Word as it should look after the grade was applied. */
+  word: Word;
+  /** Word snapshot taken before the grade, kept so the review can be undone. */
+  previousWord: Word;
+  /** Review event produced together with the updated word. */
+  log: FSRSReviewLogEntry;
+}
+
+/**
+ * Applies one review atomically: the updated card, the review event and its
+ * daily aggregate are written in a single IndexedDB transaction, so storage
+ * failures can never leave the vocabulary and the history out of sync.
+ * Returns null when the word disappeared or the payload was malformed.
+ */
+export async function applyReview(update: ReviewUpdate): Promise<Word | null> {
+  const word = sanitizeWordPayload(update.word);
+  const previousWord = sanitizeWordPayload(update.previousWord);
+  if (!word || !previousWord) throw new Error('Invalid review payload.');
+
+  await ensureMigrated();
+  await ensureReviewHistoryReady();
+  const db = getDatabase();
+  const saved = await db.transaction('rw', db.words, db.reviews, db.daily, async () => {
+    const existing = await db.words.get(word.id);
+    if (!existing) return null;
+
+    const row = toReviewRow(update.log, previousWord);
+    if (!row) return null;
+
+    const now = Date.now();
+    const record = toStoredWord(word, existing.identityKey, existing.createdAt, now, new Date(now));
+    await db.words.put(record);
+
+    if (!(await db.reviews.get(row.id))) {
+      await db.reviews.add(row);
+      const dayStats = { ...(await db.daily.get(row.day)) ?? emptyDailyStats(row.day) };
+      addDailyReview(dayStats, update.log.rating);
+      await db.daily.put(dayStats);
+    }
+    return record;
+  });
+
+  if (!saved) return null;
+  await notifyVocabularyChange();
+  return toPublicWord(saved);
+}
+
+/**
+ * Reverses the review event identified by `reviewId`: restores the card
+ * snapshot stored with the event, deletes the event and decrements the daily
+ * aggregate, again inside one transaction. Returns null when the event is
+ * missing or carries no undo snapshot.
+ */
+export async function undoReview(reviewId: string): Promise<Word | null> {
+  const id = reviewId.trim();
+  if (!id) return null;
+
+  await ensureMigrated();
+  await ensureReviewHistoryReady();
+  const db = getDatabase();
+  const restored = await db.transaction('rw', db.words, db.reviews, db.daily, async () => {
+    const row = await db.reviews.get(id);
+    if (!row?.previousWord) return null;
+
+    const previous = sanitizeWordPayload(row.previousWord);
+    const existing = previous ? await db.words.get(previous.id) : null;
+    if (!previous || !existing) return null;
+
+    const now = Date.now();
+    const record = toStoredWord(previous, existing.identityKey, existing.createdAt, now, new Date(now));
+    await db.words.put(record);
+
+    await db.reviews.delete(id);
+    const dayStats = await db.daily.get(row.day);
+    if (dayStats) {
+      const next = removeDailyReview(dayStats, row.rating);
+      if (next.reviews <= 0) await db.daily.delete(row.day);
+      else await db.daily.put(next);
+    }
+    return record;
+  });
+
+  if (!restored) return null;
+  await notifyVocabularyChange();
+  return toPublicWord(restored);
+}
+

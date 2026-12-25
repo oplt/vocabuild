@@ -14,19 +14,38 @@ import {
   Settings,
   Sparkles,
 } from 'lucide-react'
+import {
+  EXERCISE_ATTEMPTS_STORAGE_KEY,
+  MAX_EXERCISE_ATTEMPTS,
+  REVIEW_LOGS_STORAGE_KEY,
+  type ExerciseAttemptEntry,
+  type FSRSReviewLogEntry,
+} from '@/lib/fsrs'
+import {
+  backfillReviewHistoryFromStorage,
+  getDailyReviewStats,
+  type DailyReviewStats,
+} from '@/lib/review-history'
 import { cn } from '@/lib/utils'
-import { initialWords, type Word } from '@/lib/vocab-data'
 import { isRtlLanguage } from '@/theme'
 import { OverviewPage } from './pages/overview'
 import { VocabularyPage } from './pages/vocabulary'
 import { ReviewPage } from './pages/review'
 import { ExercisesPage } from './pages/exercises'
 import { ReaderPage } from './pages/reader'
+import { SettingsPage, languageLabels } from './pages/settings'
 import { StoryPage } from './pages/story'
 import { TutorPage } from './pages/tutor'
 import { AnalyticsPage } from './pages/analytics'
-import { SettingsPage, defaultPreferences, languageLabels, type Preferences } from './pages/settings'
+import {
+  DEFAULT_UNIFIED_SETTINGS,
+  loadUnifiedSettings,
+  saveUnifiedSettings,
+  SETTINGS_STORAGE_KEY,
+  type UnifiedSettings,
+} from '@/lib/settings-repository'
 import { useExtensionStorage } from '@/hooks/use-extension-storage'
+import { useVocabulary } from '@/hooks/use-vocabulary'
 
 export type PageId =
   | 'overview'
@@ -62,10 +81,24 @@ function getInitialPage(): PageId {
 
 export function AppShell() {
   const [page, setPage] = useState<PageId>(getInitialPage)
-  const [words, setWords, wordsLoading] = useExtensionStorage<Word[]>('words', initialWords)
-  const [prefs, setPrefs, prefsLoading] = useExtensionStorage<Preferences>('preferences', defaultPreferences)
-  const loading = wordsLoading || prefsLoading
-  const dir = isRtlLanguage(prefs.target) ? 'rtl' : 'ltr'
+  const [words, vocabulary, wordsLoading] = useVocabulary()
+  const [settings, setSettings, settingsLoading] = useExtensionStorage<UnifiedSettings>(
+    SETTINGS_STORAGE_KEY,
+    DEFAULT_UNIFIED_SETTINGS,
+  )
+  const [reviewLogs, , logsLoading] = useExtensionStorage<FSRSReviewLogEntry[]>(REVIEW_LOGS_STORAGE_KEY, [])
+  const [dailyStats, setDailyStats] = useState<DailyReviewStats[]>([])
+  const [exerciseAttempts, setExerciseAttempts, attemptsLoading] = useExtensionStorage<ExerciseAttemptEntry[]>(
+    EXERCISE_ATTEMPTS_STORAGE_KEY,
+    [],
+  )
+  const loading = wordsLoading || settingsLoading || logsLoading || attemptsLoading
+  const dir = isRtlLanguage(settings.learningLanguage) ? 'rtl' : 'ltr'
+  const { addWord, updateWord, removeWord, applyReview, undoReview, resetWords, loadDemoWords } = vocabulary
+
+  useEffect(() => {
+    void loadUnifiedSettings()
+  }, [])
 
   useEffect(() => {
     if (typeof document !== 'undefined') {
@@ -73,9 +106,23 @@ export function AppShell() {
     }
   }, [dir])
 
-  const updateWord = (word: Word) => setWords((prev) => prev.map((w) => (w.id === word.id ? word : w)))
-  const addWord = (word: Word) => setWords((prev) => [word, ...prev])
-  const removeWord = (id: string) => setWords((prev) => prev.filter((w) => w.id !== id))
+  // Backfill the capped chrome.storage log list once, then read the daily
+  // aggregates. Re-reads after each review so the overview stays current.
+  useEffect(() => {
+    let cancelled = false
+    void (async () => {
+      try {
+        await backfillReviewHistoryFromStorage()
+        const rows = await getDailyReviewStats()
+        if (!cancelled) setDailyStats(rows)
+      } catch (error) {
+        console.warn('[Vocabuild] Could not load review history.', error)
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [reviewLogs.length])
 
   return (
     <div className="min-h-dvh" dir={dir}>
@@ -94,7 +141,7 @@ export function AppShell() {
               <span className="flex-1 bg-[#FFFFFF]" />
               <span className="flex-1 bg-[#21468B]" />
             </span>
-            {languageLabels[prefs.target] ?? prefs.target} · {prefs.level}
+            {languageLabels[settings.learningLanguage] ?? settings.learningLanguage} · {settings.level}
           </span>
           <button
             type="button"
@@ -144,25 +191,54 @@ export function AppShell() {
               Loading your vocabulary…
             </p>
           )}
-          {!loading && page === 'overview' && <OverviewPage words={words} onNavigate={setPage} />}
+          {!loading && page === 'overview' && (
+            <OverviewPage
+              words={words}
+              reviewLogs={reviewLogs}
+              dailyStats={dailyStats}
+              dailyGoal={settings.dailyGoal}
+              onNavigate={setPage}
+            />
+          )}
           {!loading && page === 'vocabulary' && (
             <VocabularyPage words={words} onUpdate={updateWord} onAdd={addWord} onRemove={removeWord} />
           )}
-          {!loading && page === 'review' && <ReviewPage words={words} onUpdate={updateWord} />}
+          {!loading && page === 'review' && (
+            <ReviewPage words={words} onApplyReview={applyReview} onUndoReview={undoReview} />
+          )}
           {!loading && page === 'exercises' && (
-            <ExercisesPage words={words} targetLanguage={prefs.target} />
+            <ExercisesPage
+              words={words}
+              targetLanguage={settings.learningLanguage}
+              onRecordPractice={(entries) =>
+                void setExerciseAttempts((prev) =>
+                  [...entries, ...prev].slice(0, MAX_EXERCISE_ATTEMPTS),
+                )
+              }
+            />
           )}
           {!loading && page === 'story' && (
-            <StoryPage words={words} targetLanguage={prefs.target} level={prefs.level} />
+            <StoryPage words={words} targetLanguage={settings.learningLanguage} level={settings.level} />
           )}
           {!loading && page === 'reader' && <ReaderPage words={words} onAdd={addWord} />}
           {!loading && page === 'tutor' && <TutorPage words={words} />}
-          {!loading && page === 'analytics' && <AnalyticsPage words={words} />}
+          {!loading && page === 'analytics' && (
+            <AnalyticsPage
+              words={words}
+              reviewLogs={reviewLogs}
+              exerciseAttempts={exerciseAttempts}
+              dailyGoal={settings.dailyGoal}
+            />
+          )}
           {!loading && page === 'settings' && (
             <SettingsPage
-              prefs={prefs}
-              onSave={setPrefs}
-              onResetVocabulary={() => setWords(initialWords)}
+              settings={settings}
+              onSave={async (next) => {
+                const saved = await saveUnifiedSettings(next)
+                await setSettings(saved)
+              }}
+              onResetVocabulary={resetWords}
+              onLoadDemoVocabulary={loadDemoWords}
             />
           )}
         </main>

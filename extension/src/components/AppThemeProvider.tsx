@@ -3,6 +3,12 @@ import { ThemeProvider } from '@mui/material/styles';
 
 import { extensionStorage } from '../lib/extension-storage';
 import {
+  loadUnifiedSettings,
+  saveUnifiedSettings,
+  SETTINGS_STORAGE_KEY,
+  type UnifiedSettings,
+} from '../lib/settings-repository';
+import {
   createAppTheme,
   isRtlLanguage,
   type ResolvedThemeMode,
@@ -44,14 +50,17 @@ export function AppThemeProvider({
 
   useEffect(() => {
     let active = true;
-    void extensionStorage.get<ThemeMode>('theme', 'system').then((saved) => {
-      if (active && (saved === 'light' || saved === 'dark' || saved === 'system')) {
-        setModeState(saved);
+    void loadUnifiedSettings().then((unified) => {
+      if (active) {
+        setModeState(unified.theme);
       }
     });
     const unsubscribe = extensionStorage.subscribe((key, value) => {
-      if (key === 'theme' && (value === 'light' || value === 'dark' || value === 'system')) {
-        setModeState(value);
+      if (key === SETTINGS_STORAGE_KEY && value && typeof value === 'object') {
+        const nextTheme = (value as Partial<UnifiedSettings>).theme;
+        if (nextTheme === 'light' || nextTheme === 'dark' || nextTheme === 'system') {
+          setModeState(nextTheme);
+        }
       }
     });
     return () => {
@@ -80,7 +89,7 @@ export function AppThemeProvider({
 
   const setMode = async (nextMode: ThemeMode) => {
     setModeState(nextMode);
-    await extensionStorage.set('theme', nextMode);
+    await saveUnifiedSettings({ theme: nextMode });
   };
 
   const muiTheme = useMemo(

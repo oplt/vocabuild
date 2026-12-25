@@ -3,7 +3,7 @@
 import { useMemo, useState } from 'react'
 import { Check, Download, Pencil, Plus, Search, Trash2, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { getWordDueInDays, lookupResultToWord } from '@/lib/fsrs'
+import { buildLookupIdentityKey, createNewWordCard, getWordDueInDays, getWordIdentityKey, isWordDue, lookupResultToWord } from '@/lib/fsrs'
 import { loadHistory } from '@/lib/history'
 import { cn } from '@/lib/utils'
 import type { Word, WordStatus } from '@/lib/vocab-data'
@@ -36,12 +36,12 @@ export function VocabularyPage({
 
   const importFromHistory = async () => {
     const entries = await loadHistory()
-    const existing = new Set(words.map((w) => w.term.trim().toLowerCase()))
+    const existing = new Set(words.map((w) => getWordIdentityKey(w)))
     let added = 0
     for (const entry of entries) {
       if (!entry.result) continue
-      const key = entry.result.word.trim().toLowerCase()
-      if (!key || existing.has(key)) continue
+      const key = buildLookupIdentityKey(entry.result, entry.targetLang)
+      if (!entry.result.word.trim() || existing.has(key)) continue
       existing.add(key)
       onAdd(lookupResultToWord(entry.result, entry.targetLang, 'Lookup history'))
       added += 1
@@ -54,7 +54,7 @@ export function VocabularyPage({
   const visible = words.filter((w) => {
     const q = query.trim().toLowerCase()
     const matchesQuery = !q || w.term.toLowerCase().includes(q) || w.translation.toLowerCase().includes(q)
-    const matchesFilter = filter === 'all' || (filter === 'due' ? w.dueInDays === 0 : w.status === filter)
+    const matchesFilter = filter === 'all' || (filter === 'due' ? isWordDue(w) : w.status === filter)
     const matchesTag = !tag || w.tags.includes(tag)
     return matchesQuery && matchesFilter && matchesTag
   })
@@ -84,6 +84,7 @@ export function VocabularyPage({
       lapses: 0,
       source: 'Manual',
       tags: tag ? [tag] : [],
+      fsrs: createNewWordCard(),
     })
     setNewTerm('')
     setNewTranslation('')

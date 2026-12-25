@@ -1,6 +1,6 @@
 'use client'
 
-import { useId, useMemo, useState } from 'react'
+import { useId, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft,
   Check,
@@ -33,6 +33,11 @@ import {
   type SynonymMatchingExercise,
   type TranslationRecallExercise,
 } from '@/lib/exercises'
+import {
+  EXERCISE_ATTEMPTS_STORAGE_KEY,
+  MAX_EXERCISE_ATTEMPTS,
+  type ExerciseAttemptEntry,
+} from '@/lib/fsrs'
 import { cn } from '@/lib/utils'
 import type { Word } from '@/lib/vocab-data'
 import { evaluateWriting, type WritingFeedback, type WritingVerdict } from '@/lib/writing-feedback'
@@ -105,6 +110,7 @@ interface SessionResult {
   id: string
   correct: boolean
   label: string
+  durationMs: number
 }
 
 function speakTerm(text: string, lang?: string) {
@@ -768,6 +774,7 @@ function SessionRunner({
   const [index, setIndex] = useState(0)
   const [answerCorrect, setAnswerCorrect] = useState<boolean | null>(null)
   const [results, setResults] = useState<SessionResult[]>([])
+  const questionShownAtRef = useRef(Date.now())
   const item = items[index]
   if (!item) return null
 
@@ -778,7 +785,11 @@ function SessionRunner({
 
   const handleNext = () => {
     if (answerCorrect === null) return
-    const nextResults = [...results, { id: item.id, correct: answerCorrect, label: exerciseLabel(item) }]
+    const durationMs = Math.min(300_000, Math.max(0, Date.now() - questionShownAtRef.current))
+    const nextResults = [
+      ...results,
+      { id: item.id, correct: answerCorrect, label: exerciseLabel(item), durationMs },
+    ]
     if (isLast) {
       onComplete(nextResults)
       return
@@ -786,6 +797,7 @@ function SessionRunner({
     setResults(nextResults)
     setIndex(index + 1)
     setAnswerCorrect(null)
+    questionShownAtRef.current = Date.now()
   }
 
   return (
@@ -900,8 +912,20 @@ function SessionSummary({
   )
 }
 
-export function ExercisesPage({ words, targetLanguage }: { words: Word[]; targetLanguage: string }) {
+export function ExercisesPage({
+  words,
+  targetLanguage,
+  onRecordPractice,
+}: {
+  words: Word[]
+  targetLanguage: string
+  onRecordPractice?: (attempts: ExerciseAttemptEntry[]) => void
+}) {
   const [history, , historyLoading] = useExtensionStorage<unknown>('history', [])
+  const [storedAttempts, setStoredAttempts] = useExtensionStorage<ExerciseAttemptEntry[]>(
+    EXERCISE_ATTEMPTS_STORAGE_KEY,
+    [],
+  )
   const [session, setSession] = useState<ActiveSession | null>(null)
   const [summary, setSummary] = useState<SessionResult[] | null>(null)
 
@@ -910,6 +934,25 @@ export function ExercisesPage({ words, targetLanguage }: { words: Word[]; target
     [history, words, targetLanguage],
   )
   const exerciseMap = useMemo(() => generateExercises(encountered), [encountered])
+
+  const handleSessionComplete = (results: SessionResult[]) => {
+    setSummary(results)
+    if (!session) return
+    const now = new Date()
+    const entries: ExerciseAttemptEntry[] = results.map((r, i) => ({
+      id: `ex_${now.getTime()}_${i}_${Math.random().toString(36).slice(2, 6)}`,
+      type: session.type,
+      term: r.label,
+      correct: r.correct,
+      durationMs: r.durationMs,
+      attemptedAt: now.toISOString(),
+    }))
+    if (onRecordPractice) {
+      onRecordPractice(entries)
+    } else {
+      void setStoredAttempts((prev) => [...entries, ...prev].slice(0, MAX_EXERCISE_ATTEMPTS))
+    }
+  }
 
   const startSession = (type: ExerciseType) => {
     const items = exerciseMap[type]
@@ -946,7 +989,7 @@ export function ExercisesPage({ words, targetLanguage }: { words: Word[]; target
         type={session.type}
         items={session.items}
         onExit={exitSession}
-        onComplete={setSummary}
+        onComplete={handleSessionComplete}
       />
     )
   }
@@ -994,6 +1037,14 @@ export function ExercisesPage({ words, targetLanguage }: { words: Word[]; target
               const meta = TYPE_META[type]
               const Icon = meta.icon
               const count = exerciseMap[type].length
+              const attemptsForType = storedAttempts.filter((a) => a.type === type)
+              const accuracyForType =
+                attemptsForType.length > 0
+                  ? Math.round(
+                      (attemptsForType.filter((a) => a.correct).length / attemptsForType.length) *
+                        100,
+                    )
+                  : null
               return (
                 <article
                   key={type}
@@ -1010,6 +1061,7 @@ export function ExercisesPage({ words, targetLanguage }: { words: Word[]; target
                   </div>
                   <p className="mt-4 text-xs text-muted-foreground">
                     {count > 0 ? `${count} ${count === 1 ? 'exercise' : 'exercises'} ready` : meta.emptyHint}
+                    {accuracyForType !== null ? ` · ${accuracyForType}% accuracy (${attemptsForType.length})` : ''}
                   </p>
                   <div className="mt-4 pt-1">
                     <Button

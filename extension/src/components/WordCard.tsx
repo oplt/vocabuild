@@ -23,6 +23,7 @@ import {
   X,
 } from 'lucide-react';
 
+import { getContextualGloss } from '../lib/lookup';
 import { getTranslationLabel } from '../lib/settings';
 import type { LookupResult, Meaning, TargetLang } from '../lib/types';
 import { SpeakButton } from './SpeakButton';
@@ -564,11 +565,13 @@ export function WordCard({
     .filter(Boolean)
     .join(' · ');
 
-  const contextGloss = contextTranslation?.trim() ?? '';
+  const contextGloss = contextTranslation?.trim() || getContextualGloss(data);
   const dictionaryGloss = groups[0]?.definitions[0] ?? '';
   const gloss = contextGloss || dictionaryGloss;
   const glossProvenance: Provenance = contextGloss || aiInferred ? 'ai' : 'dictionary';
-  const explanation = senseSummary && senseSummary !== gloss ? senseSummary : '';
+  const entryDefinition = data.entry?.definition?.trim() ?? '';
+  const explanationSource = senseSummary || entryDefinition;
+  const explanation = explanationSource && explanationSource !== gloss ? explanationSource : '';
   const [firstExample, ...moreExamples] = data.examples;
   const hasMoreExamples = moreExamples.length > 0;
 

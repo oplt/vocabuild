@@ -6,6 +6,7 @@ import type {
   LookupResult,
   Meaning,
   TestConnectionResponse,
+  WordEntry,
 } from './types';
 
 export const REQUEST_TIMEOUT_MS = 20_000;
@@ -55,6 +56,26 @@ function isExample(value: unknown): value is Example {
   );
 }
 
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === 'string');
+}
+
+function isWordEntry(value: unknown): value is WordEntry {
+  return (
+    isRecord(value) &&
+    typeof value.part_of_speech === 'string' &&
+    typeof value.cefr === 'string' &&
+    typeof value.mood === 'string' &&
+    typeof value.transitivity === 'string' &&
+    typeof value.register === 'string' &&
+    typeof value.definition === 'string' &&
+    isStringArray(value.equivalents) &&
+    isStringArray(value.conjugation) &&
+    isStringArray(value.collocations) &&
+    isStringArray(value.synonyms)
+  );
+}
+
 /** Runtime guard used both for backend responses and cached values. */
 export function isLookupResult(value: unknown): value is LookupResult {
   if (!isRecord(value)) return false;
@@ -67,6 +88,13 @@ export function isLookupResult(value: unknown): value is LookupResult {
     value.sense_summary !== undefined &&
     value.sense_summary !== null &&
     typeof value.sense_summary !== 'string'
+  ) {
+    return false;
+  }
+  if (
+    value.entry !== undefined &&
+    value.entry !== null &&
+    !isWordEntry(value.entry)
   ) {
     return false;
   }

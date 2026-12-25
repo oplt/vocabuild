@@ -1,4 +1,4 @@
-import { extensionStorage } from './extension-storage';
+import { getApiKeys } from './settings-repository';
 import { findTermMatch, getLanguageDisplayName } from './exercises';
 
 export type WritingVerdict = 'correct' | 'partial' | 'incorrect';
@@ -31,61 +31,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function extractKey(value: unknown): string {
-  if (typeof value !== 'string') return '';
-  let candidate = value.trim();
-  if (!candidate) return '';
-  if (candidate.startsWith('"') || candidate.startsWith('{')) {
-    try {
-      const parsed: unknown = JSON.parse(candidate);
-      if (typeof parsed === 'string') return parsed.trim();
-      if (isRecord(parsed)) {
-        const nested = parsed.groqApiKey ?? parsed.apiKey ?? parsed.key;
-        if (typeof nested === 'string') return nested.trim();
-      }
-    } catch {
-      // Not JSON; use the raw string.
-    }
-  }
-  return candidate;
-}
-
 export async function getGroqApiKey(): Promise<string> {
-  if (typeof chrome !== 'undefined' && chrome.storage?.local) {
-    try {
-      const stored = await chrome.storage.local.get([
-        'groqApiKey',
-        'vocabuild:apiKey',
-        'vocabuild:groqApiKey',
-      ]);
-      for (const key of ['groqApiKey', 'vocabuild:apiKey', 'vocabuild:groqApiKey']) {
-        const candidate = extractKey(stored[key]);
-        if (candidate) return candidate;
-      }
-    } catch {
-      // Fall through to storage adapters.
-    }
-  }
-
-  try {
-    const candidate = extractKey(await extensionStorage.get<unknown>('apiKey', ''));
-    if (candidate) return candidate;
-  } catch {
-    // Fall through to localStorage.
-  }
-
-  if (typeof window !== 'undefined') {
-    try {
-      for (const key of ['groqApiKey', 'vocabuild:groqApiKey', 'vocabuild:apiKey', 'apiKey']) {
-        const candidate = extractKey(window.localStorage.getItem(key));
-        if (candidate) return candidate;
-      }
-    } catch {
-      // Storage may be unavailable in some preview environments.
-    }
-  }
-
-  return '';
+  const { groq } = await getApiKeys();
+  return groq;
 }
 
 function buildLocalFeedback(input: WritingEvaluationInput, note?: string): WritingFeedback {

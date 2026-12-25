@@ -1,3 +1,5 @@
+import type { Word } from './vocab-data';
+
 export const TARGET_LANGS = [
   'en',
   'nl',
@@ -24,6 +26,20 @@ export interface Example {
   translation: string;
 }
 
+/** Rich lexical profile for the word in its sentence context. */
+export interface WordEntry {
+  part_of_speech: string;
+  cefr: string;
+  mood: string;
+  transitivity: string;
+  register: string;
+  definition: string;
+  equivalents: string[];
+  conjugation: string[];
+  collocations: string[];
+  synonyms: string[];
+}
+
 /** Shape returned by `POST /lookup` on the FastAPI backend. */
 export interface LookupResult {
   word: string;
@@ -32,6 +48,8 @@ export interface LookupResult {
   examples: Example[];
   /** Short English gloss of the sense used in the original sentence. */
   sense_summary?: string | null;
+  /** Optional contextual lexical profile; absent on older cached payloads. */
+  entry?: WordEntry | null;
 }
 
 /** Request body accepted by `POST /lookup`. */
@@ -138,6 +156,25 @@ export interface OpenHistoryDrawerMessage {
 export type OpenHistoryDrawerResponse =
   | { ok: true }
   | { ok: false; error: LookupErrorPayload };
+
+export interface VocabStatusMessage {
+  type: 'VOCAB_STATUS';
+  identityKey: string;
+}
+
+export type VocabStatusResponse =
+  | { ok: true; saved: boolean }
+  | { ok: false; error: string };
+
+export interface VocabToggleMessage {
+  type: 'VOCAB_TOGGLE';
+  identityKey: string;
+  word: Word;
+}
+
+export type VocabToggleResponse =
+  | { ok: true; saved: boolean; word?: Word }
+  | { ok: false; error: string };
 
 export interface SpeakMessage {
   type: 'SPEAK';

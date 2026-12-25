@@ -1,9 +1,21 @@
 import { isLookupResult } from '../lib/api';
 import { getKeys, lookupDirect } from '../lib/direct';
-import { isWordDue, REVIEW_LOGS_STORAGE_KEY, type FSRSReviewLogEntry } from '../lib/fsrs';
+import { REVIEW_LOGS_STORAGE_KEY, type FSRSReviewLogEntry } from '../lib/fsrs';
 import { recordHistory } from '../lib/history';
 import { isTargetLang, loadSettings } from '../lib/settings';
-import { initialWords, summary, type Word } from '../lib/vocab-data';
+import { loadUnifiedSettings } from '../lib/settings-repository';
+import { computeLearningStats, toPopupStats } from '../lib/stats';
+import type {
+  VocabStatusResponse,
+  VocabToggleResponse,
+} from '../lib/types';
+import { EMPTY_WORDS, type Word } from '../lib/vocab-data';
+import {
+  isWordSaved,
+  listWords,
+  parseWordPayload,
+  toggleWordSaved,
+} from '../lib/vocab-storage';
 import type {
   LookupErrorPayload,
   LookupResponse,
@@ -301,36 +313,62 @@ async function handleStopSpeak(): Promise<SpeakResponse> {
 
 async function handleGetStats() {
   const logsKey = `vocabuild:${REVIEW_LOGS_STORAGE_KEY}`;
-  const stored = await chrome.storage.local.get([
-    'vocabuild:words',
-    'vocabuild:preferences',
-    logsKey,
+  const [stored, unified] = await Promise.all([
+    chrome.storage.local.get([logsKey]),
+    loadUnifiedSettings(),
   ]);
-  const words = Array.isArray(stored['vocabuild:words'])
-    ? (stored['vocabuild:words'] as Word[])
-    : initialWords;
-  const prefs = isRecord(stored['vocabuild:preferences']) ? stored['vocabuild:preferences'] : null;
-  const goalTarget =
-    prefs && typeof prefs.goal === 'number' && Number.isFinite(prefs.goal)
-      ? prefs.goal
-      : summary.dailyGoal;
-  const now = new Date();
-  const todayPrefix = now.toISOString().slice(0, 10);
+  let words: Word[] = EMPTY_WORDS;
+  try {
+    words = await listWords();
+  } catch (error) {
+    console.warn('[Vocabuild] Could not read vocabulary for stats.', error);
+  }
   const logs = Array.isArray(stored[logsKey])
     ? (stored[logsKey] as FSRSReviewLogEntry[])
     : [];
-  const reviewedToday = logs.filter((l) => l.reviewedAt?.startsWith(todayPrefix)).length;
-  const dueCount = words.filter((w) => isWordDue(w, now)).length;
+  const stats = computeLearningStats(words, logs, unified.dailyGoal);
   return {
     ok: true as const,
-    stats: {
-      goalDone: reviewedToday || summary.reviewedToday,
-      goalTarget,
-      vocabularyCount: words.length,
-      dueCount,
-      reviewMinutes: dueCount === 0 ? 0 : Math.max(1, Math.ceil(dueCount / 3)),
-    },
+    stats: toPopupStats(stats),
   };
+}
+
+async function handleVocabStatus(message: Record<string, unknown>): Promise<VocabStatusResponse> {
+  const identityKey = typeof message.identityKey === 'string' ? message.identityKey.trim() : '';
+  if (!identityKey) {
+    return { ok: false, error: 'Missing word identity key.' };
+  }
+
+  try {
+    return { ok: true, saved: await isWordSaved(identityKey) };
+  } catch (error) {
+    console.error('[Vocabuild] Could not read vocabulary status.', error);
+    return { ok: false, error: 'Could not read vocabulary status.' };
+  }
+}
+
+async function handleVocabToggle(message: Record<string, unknown>): Promise<VocabToggleResponse> {
+  const identityKey = typeof message.identityKey === 'string' ? message.identityKey.trim() : '';
+  if (!identityKey) {
+    return { ok: false, error: 'Missing word identity key.' };
+  }
+
+  const word = parseWordPayload(message.word);
+  if (!word) {
+    return { ok: false, error: 'Invalid vocabulary word.' };
+  }
+
+  try {
+    const result = await toggleWordSaved(word, identityKey);
+    return {
+      ok: true,
+      saved: result.saved,
+      ...(result.word ? { word: result.word } : {}),
+    };
+  } catch (error) {
+    console.error('[Vocabuild] Could not update saved vocabulary.', error);
+    return { ok: false, error: 'Could not update saved vocabulary.' };
+  }
 }
 
 // MV3 service workers are event driven: every async message listener must
@@ -413,6 +451,32 @@ chrome.runtime.onMessage.addListener(
                 ? error.message
                 : 'Could not stop pronunciation audio.',
           } satisfies SpeakResponse);
+        });
+      return true;
+    }
+
+    if (message.type === 'VOCAB_STATUS') {
+      void handleVocabStatus(message)
+        .then((response) => sendResponse(response))
+        .catch((error: unknown) => {
+          console.error('[Vocabuild] Unexpected vocabulary-status error.', error);
+          sendResponse({
+            ok: false,
+            error: 'Could not read vocabulary status.',
+          } satisfies VocabStatusResponse);
+        });
+      return true;
+    }
+
+    if (message.type === 'VOCAB_TOGGLE') {
+      void handleVocabToggle(message)
+        .then((response) => sendResponse(response))
+        .catch((error: unknown) => {
+          console.error('[Vocabuild] Unexpected vocabulary-toggle error.', error);
+          sendResponse({
+            ok: false,
+            error: 'Could not update saved vocabulary.',
+          } satisfies VocabToggleResponse);
         });
       return true;
     }

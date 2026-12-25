@@ -9,9 +9,10 @@ import { ErrorState } from '../components/ErrorState';
 import { LoadingState } from '../components/LoadingState';
 import { WordCard, WordCardFrame } from '../components/WordCard';
 import { extensionStorage } from '../lib/extension-storage';
-import { lookupResultToWord } from '../lib/fsrs';
+import { buildLookupIdentityKey, lookupResultToWord } from '../lib/fsrs';
 import { loadSettings } from '../lib/settings';
-import { initialWords, type Word } from '../lib/vocab-data';
+import { isHostExcluded, loadUnifiedSettings } from '../lib/settings-repository';
+import { VOCAB_REVISION_KEY } from '../lib/vocab-data';
 import type {
   AnchorRect,
   LookupErrorPayload,
@@ -20,6 +21,10 @@ import type {
   LookupResult,
   SelectionInfo,
   TargetLang,
+  VocabStatusMessage,
+  VocabStatusResponse,
+  VocabToggleMessage,
+  VocabToggleResponse,
 } from '../lib/types';
 import { HistoryOverlay } from './HistoryOverlay';
 import {
@@ -179,6 +184,7 @@ export function ContentScript({
             meanings: response.meanings,
             examples: response.examples,
             sense_summary: response.sense_summary,
+            ...(response.entry ? { entry: response.entry } : {}),
           },
         });
       } else {
@@ -223,30 +229,60 @@ export function ContentScript({
   let card: JSX.Element;
   useEffect(() => {
     if (status.phase !== 'success') return;
-    const termKey = status.data.word.trim().toLowerCase();
-    void extensionStorage.get<Word[]>('words', initialWords).then((list) => {
-      if (mountedRef.current) {
-        setIsWordSaved(list.some((w) => w.term.trim().toLowerCase() === termKey));
+    const identityKey = buildLookupIdentityKey(status.data, status.targetLang);
+    let cancelled = false;
+
+    const refresh = async () => {
+      const message: VocabStatusMessage = { type: 'VOCAB_STATUS', identityKey };
+      try {
+        const response = (await chrome.runtime.sendMessage(message)) as
+          | VocabStatusResponse
+          | undefined;
+        if (cancelled || !mountedRef.current) return;
+        if (response?.ok) {
+          setIsWordSaved(response.saved);
+        }
+      } catch (error) {
+        console.warn('[Vocabuild] Could not read saved vocabulary status.', error);
       }
+    };
+
+    void refresh();
+    const unsubscribe = extensionStorage.subscribe((changedKey) => {
+      if (changedKey === VOCAB_REVISION_KEY) void refresh();
     });
+
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
   }, [status]);
 
   const handleToggleSave = useCallback(async () => {
     if (status.phase !== 'success') return;
-    const termKey = status.data.word.trim().toLowerCase();
-    const list = await extensionStorage.get<Word[]>('words', initialWords);
-    const exists = list.some((w) => w.term.trim().toLowerCase() === termKey);
-    if (exists) {
-      await extensionStorage.set(
-        'words',
-        list.filter((w) => w.term.trim().toLowerCase() !== termKey),
-      );
-      setIsWordSaved(false);
-    } else {
-      const source = window.location.hostname || 'Web lookup';
-      const card = lookupResultToWord(status.data, status.targetLang, source);
-      await extensionStorage.set('words', [card, ...list]);
-      setIsWordSaved(true);
+    const identityKey = buildLookupIdentityKey(status.data, status.targetLang);
+    const source = window.location.hostname || 'Web lookup';
+    const message: VocabToggleMessage = {
+      type: 'VOCAB_TOGGLE',
+      identityKey,
+      word: lookupResultToWord(status.data, status.targetLang, source),
+    };
+
+    try {
+      const response = (await chrome.runtime.sendMessage(message)) as
+        | VocabToggleResponse
+        | undefined;
+      if (!response?.ok) {
+        if (response) {
+          console.warn(`[Vocabuild] Could not update saved vocabulary: ${response.error}`);
+        }
+        return;
+      }
+      if (mountedRef.current) {
+        setIsWordSaved(response.saved);
+      }
+    } catch (error) {
+      console.warn('[Vocabuild] Could not update saved vocabulary.', error);
     }
   }, [status]);
 
@@ -335,8 +371,10 @@ let enabledSettingsReady: Promise<void> | null = null;
 
 function ensureEnabledState(): Promise<void> {
   if (!enabledSettingsReady) {
-    enabledSettingsReady = loadSettings().then((settings) => {
-      lookupEnabled = settings.enabled;
+    enabledSettingsReady = loadUnifiedSettings().then((settings) => {
+      lookupEnabled =
+        settings.enabled &&
+        !isHostExcluded(window.location.hostname, settings.excludedDomains);
     });
   }
   return enabledSettingsReady;

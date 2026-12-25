@@ -1,12 +1,18 @@
 'use client'
 
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { CheckCircle2, RefreshCw, Sparkles, Volume2, XCircle } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { useExtensionStorage } from '@/hooks/use-extension-storage'
 import {
+  EXERCISE_ATTEMPTS_STORAGE_KEY,
+  MAX_EXERCISE_ATTEMPTS,
+  type ExerciseAttemptEntry,
+} from '@/lib/fsrs'
+import {
   DAILY_STORIES_STORAGE_KEY,
   generateDailyStory,
+  getLocalDateKey,
   selectDueVocabulary,
   type GeneratedStory,
 } from '@/lib/story-generator'
@@ -39,11 +45,16 @@ export function StoryPage({
   targetLanguage: string
   level: string
 }) {
-  const todayKey = new Date().toISOString().slice(0, 10)
+  const todayKey = getLocalDateKey()
   const [stories, setStories, storiesLoading] = useExtensionStorage<Record<string, GeneratedStory>>(
     DAILY_STORIES_STORAGE_KEY,
     {},
   )
+  const [, setExerciseAttempts] = useExtensionStorage<ExerciseAttemptEntry[]>(
+    EXERCISE_ATTEMPTS_STORAGE_KEY,
+    [],
+  )
+  const exerciseStartRef = useRef(Date.now())
   const [generating, setGenerating] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [selectedWord, setSelectedWord] = useState<Word | null>(null)
@@ -51,7 +62,7 @@ export function StoryPage({
   const [submitted, setSubmitted] = useState(false)
 
   const story = stories[todayKey]
-  const duePool = selectDueVocabulary(words, 15, 30)
+  const duePool = selectDueVocabulary(words, 15, 30, targetLanguage)
 
   const handleGenerate = async () => {
     setGenerating(true)
@@ -289,7 +300,20 @@ export function StoryPage({
                 <div className="flex items-center gap-3">
                   {!submitted ? (
                     <Button
-                      onClick={() => setSubmitted(true)}
+                      onClick={() => {
+                        const now = new Date()
+                        const totalMs = Math.min(600_000, Math.max(0, now.getTime() - exerciseStartRef.current))
+                        const perExMs = Math.round(totalMs / Math.max(1, story.exercises.length))
+                        const entries: ExerciseAttemptEntry[] = story.exercises.map((ex, i) => ({
+                          id: `ex_${now.getTime()}_${i}_${Math.random().toString(36).slice(2, 6)}`,
+                          type: ex.type,
+                          correct: answers[ex.id] === ex.answerIndex,
+                          durationMs: perExMs,
+                          attemptedAt: now.toISOString(),
+                        }))
+                        void setExerciseAttempts((prev) => [...entries, ...prev].slice(0, MAX_EXERCISE_ATTEMPTS))
+                        setSubmitted(true)
+                      }}
                       disabled={Object.keys(answers).length < story.exercises.length}
                     >
                       Check answers
@@ -300,6 +324,7 @@ export function StoryPage({
                       onClick={() => {
                         setAnswers({})
                         setSubmitted(false)
+                        exerciseStartRef.current = Date.now()
                       }}
                     >
                       Try again

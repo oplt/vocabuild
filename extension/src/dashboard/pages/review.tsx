@@ -1,15 +1,18 @@
 'use client'
 
-import { useState } from 'react'
-import { RotateCcw, Volume2 } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { RotateCcw, Undo2, Volume2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { useExtensionStorage } from '@/hooks/use-extension-storage'
 import {
+  EXERCISE_ATTEMPTS_STORAGE_KEY,
   gradeWordWithFSRS,
   isWordDue,
+  MAX_EXERCISE_ATTEMPTS,
   MAX_REVIEW_LOGS,
   previewSchedule,
   REVIEW_LOGS_STORAGE_KEY,
+  type ExerciseAttemptEntry,
   type FSRSReviewLogEntry,
   type ReviewGrade,
 } from '@/lib/fsrs'
@@ -18,6 +21,11 @@ import type { Word } from '@/lib/vocab-data'
 import { PageHeader, Panel } from '../primitives'
 
 type Mode = 'flashcards' | 'cloze'
+
+/** Re-check due-ness often enough that short-term FSRS steps re-enter the queue. */
+const DUE_REFRESH_MS = 30_000
+/** Ignores a second tap that lands within this window of the previous grade. */
+const GRADE_COOLDOWN_MS = 400
 
 const gradeMeta: { id: ReviewGrade; label: string }[] = [
   { id: 'again', label: 'Again' },
@@ -40,40 +48,151 @@ function speakTerm(term: string, lang?: string) {
   }
 }
 
-export function ReviewPage({ words, onUpdate }: { words: Word[]; onUpdate: (w: Word) => void }) {
-  const [queue] = useState(() =>
-    [...words]
-      .filter((w) => isWordDue(w))
-      .sort((a, b) => a.strength - b.strength),
-  )
+export function ReviewPage({
+  words,
+  onApplyReview,
+  onUndoReview,
+}: {
+  words: Word[]
+  onApplyReview: (update: {
+    word: Word
+    previousWord: Word
+    log: FSRSReviewLogEntry
+  }) => Promise<Word | null>
+  onUndoReview: (reviewId: string) => Promise<Word | null>
+}) {
+  const [nowMs, setNowMs] = useState(() => Date.now())
   const [, setReviewLogs] = useExtensionStorage<FSRSReviewLogEntry[]>(REVIEW_LOGS_STORAGE_KEY, [])
+  const [, setExerciseAttempts] = useExtensionStorage<ExerciseAttemptEntry[]>(EXERCISE_ATTEMPTS_STORAGE_KEY, [])
+  const cardShownAtRef = useRef(Date.now())
+  const gradingRef = useRef(false)
+  const lastGradeAtRef = useRef(0)
   const [mode, setMode] = useState<Mode>('flashcards')
   const [index, setIndex] = useState(0)
   const [revealed, setRevealed] = useState(false)
   const [answer, setAnswer] = useState('')
   const [checked, setChecked] = useState<null | boolean>(null)
   const [results, setResults] = useState<ReviewGrade[]>([])
+  const [undoIds, setUndoIds] = useState<string[]>([])
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  // The queue follows the persisted words and the clock, so cards scheduled a
+  // few minutes out by a short-term FSRS step come back without a reload.
+  const queue = useMemo(() => {
+    const now = new Date(nowMs)
+    return [...words]
+      .filter((w) => isWordDue(w, now))
+      .sort((a, b) => a.strength - b.strength)
+  }, [words, nowMs])
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), DUE_REFRESH_MS)
+    return () => window.clearInterval(timer)
+  }, [])
 
   const current = queue[index]
+  const currentId = current?.id ?? ''
+  useEffect(() => {
+    cardShownAtRef.current = Date.now()
+  }, [currentId])
   const done = index >= queue.length || !current
   const schedule = current ? previewSchedule(current) : null
 
-  const next = (grade: ReviewGrade) => {
-    if (!current) return
-    const { updatedWord, reviewLog } = gradeWordWithFSRS(current, grade)
-    onUpdate(updatedWord)
-    void setReviewLogs((prev) => [reviewLog, ...prev].slice(0, MAX_REVIEW_LOGS))
-    setResults((r) => [...r, grade])
-    setIndex((i) => i + 1)
-    setRevealed(false)
-    setAnswer('')
-    setChecked(null)
+  const next = async (grade: ReviewGrade) => {
+    if (!current || gradingRef.current) return
+    if (Date.now() - lastGradeAtRef.current < GRADE_COOLDOWN_MS) return
+    gradingRef.current = true
+    setPending(true)
+    setError(null)
+    try {
+      const now = new Date()
+      const durationMs = Math.min(300_000, Math.max(0, now.getTime() - cardShownAtRef.current))
+      const { updatedWord, reviewLog } = gradeWordWithFSRS(current, grade, now, durationMs)
+      const saved = await onApplyReview({
+        word: updatedWord,
+        previousWord: current,
+        log: reviewLog,
+      })
+      if (!saved) {
+        setError('Could not save this review. Nothing was recorded — try grading again.')
+        return
+      }
+      lastGradeAtRef.current = Date.now()
+      // The capped list is only a recent-history cache; the transactional event
+      // and the daily aggregate live in IndexedDB.
+      try {
+        await setReviewLogs((prev) => [reviewLog, ...prev].slice(0, MAX_REVIEW_LOGS))
+      } catch (cacheError) {
+        console.warn('[Vocabuild] Could not update the recent review log cache.', cacheError)
+      }
+      setUndoIds((ids) => [...ids, reviewLog.id].slice(-20))
+      setResults((r) => [...r, grade])
+      // The graded card leaves the due set once the persisted words arrive, so
+      // the index keeps pointing at the next card.
+      setRevealed(false)
+      setAnswer('')
+      setChecked(null)
+      cardShownAtRef.current = Date.now()
+    } catch (saveError) {
+      console.error('[Vocabuild] Review could not be applied.', saveError)
+      setError('Could not save this review. Nothing was recorded — try grading again.')
+    } finally {
+      gradingRef.current = false
+      setPending(false)
+    }
+  }
+
+  const undoLast = async () => {
+    const reviewId = undoIds[undoIds.length - 1]
+    if (!reviewId || gradingRef.current) return
+    gradingRef.current = true
+    setPending(true)
+    setError(null)
+    try {
+      const restored = await onUndoReview(reviewId)
+      if (!restored) {
+        setError('Could not undo the last review.')
+        return
+      }
+      try {
+        await setReviewLogs((prev) => prev.filter((entry) => entry.id !== reviewId))
+      } catch (cacheError) {
+        console.warn('[Vocabuild] Could not update the recent review log cache.', cacheError)
+      }
+      setUndoIds((ids) => ids.slice(0, -1))
+      setResults((r) => r.slice(0, -1))
+      setIndex((i) => Math.max(0, i - 1))
+      setRevealed(false)
+      setAnswer('')
+      setChecked(null)
+      cardShownAtRef.current = Date.now()
+    } catch (undoError) {
+      console.error('[Vocabuild] Review could not be undone.', undoError)
+      setError('Could not undo the last review.')
+    } finally {
+      gradingRef.current = false
+      setPending(false)
+    }
   }
 
   const checkCloze = (e: React.FormEvent) => {
     e.preventDefault()
     if (!current) return
+    const now = new Date()
+    const durationMs = Math.min(300_000, Math.max(0, now.getTime() - cardShownAtRef.current))
     const ok = answer.trim().toLowerCase() === current.term.toLowerCase()
+    const attempt: ExerciseAttemptEntry = {
+      id: `ex_${now.getTime()}_${Math.random().toString(36).slice(2, 7)}`,
+      type: 'cloze',
+      correct: ok,
+      wordType: current.partOfSpeech,
+      durationMs,
+      attemptedAt: now.toISOString(),
+    }
+    setExerciseAttempts((prev) => [attempt, ...prev].slice(0, MAX_EXERCISE_ATTEMPTS)).catch((attemptError) => {
+      console.warn('[Vocabuild] Could not store the exercise attempt.', attemptError)
+    })
     setChecked(ok)
     setRevealed(true)
   }
@@ -118,7 +237,24 @@ export function ReviewPage({ words, onUpdate }: { words: Word[]; onUpdate: (w: W
           <div className="h-full bg-primary transition-all" style={{ width: `${(Math.min(index, queue.length) / Math.max(queue.length, 1)) * 100}%` }} />
         </div>
         <span className="font-mono text-xs text-muted-foreground">{Math.min(index, queue.length)}/{queue.length}</span>
+        {undoIds.length > 0 && (
+          <Button variant="ghost" size="sm" onClick={() => void undoLast()} disabled={pending}>
+            <Undo2 className="size-4" aria-hidden="true" />
+            Undo last
+          </Button>
+        )}
       </div>
+
+      {pending && (
+        <p role="status" className="mb-4 text-sm text-muted-foreground">
+          Saving your review…
+        </p>
+      )}
+      {error && (
+        <p role="alert" className="mb-4 rounded-md border border-destructive/50 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+          {error}
+        </p>
+      )}
 
       {done ? (
         <Panel title="Session complete">
@@ -195,7 +331,7 @@ export function ReviewPage({ words, onUpdate }: { words: Word[]; onUpdate: (w: W
                     className="h-9 flex-1 rounded-md border bg-input/20 px-3 text-sm focus-visible:outline-2 focus-visible:outline-ring"
                     placeholder="Type the target word"
                   />
-                  <Button type="submit" disabled={revealed || !answer.trim()}>Check</Button>
+                  <Button type="submit" disabled={revealed || pending || !answer.trim()}>Check</Button>
                 </form>
                 {checked !== null && (
                   <p className={cn('text-sm', checked ? 'text-mastered' : 'text-destructive')} role="status">
@@ -212,7 +348,8 @@ export function ReviewPage({ words, onUpdate }: { words: Word[]; onUpdate: (w: W
                 <button
                   key={g.id}
                   type="button"
-                  onClick={() => next(g.id)}
+                  disabled={pending}
+                  onClick={() => void next(g.id)}
                   className={cn(
                     'flex flex-col items-center gap-0.5 rounded-md border bg-card py-2.5 text-sm transition-colors hover:bg-secondary',
                     g.id === 'again' && 'hover:border-destructive',

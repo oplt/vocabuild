@@ -1,5 +1,5 @@
-import { isWordDue } from './fsrs';
-import { extensionStorage } from './extension-storage';
+import { getWordDueInDays, isWordDue } from './fsrs';
+import { getApiKeys } from './settings-repository';
 import type { Word } from './vocab-data';
 
 export type StoryExerciseType = 'comprehension' | 'grammar';
@@ -49,13 +49,35 @@ const LANGUAGE_NAMES: Record<string, string> = {
   ru: 'Russian',
 };
 
+function normalizeLangCode(lang?: string): string {
+  return (lang ?? '').trim().toLowerCase().split('-')[0] ?? '';
+}
+
+const KNOWN_LANG_CODES = new Set(Object.keys(LANGUAGE_NAMES));
+
+function matchesTargetLanguage(word: Word, targetLanguage?: string): boolean {
+  const target = normalizeLangCode(targetLanguage);
+  if (!target) return true;
+  if (word.language) {
+    return normalizeLangCode(word.language) === target;
+  }
+  const tagLang = word.tags.map((t) => normalizeLangCode(t)).find((t) => KNOWN_LANG_CODES.has(t));
+  return !tagLang || tagLang === target;
+}
+
 /**
- * Step 1: Select 15-30 words that the learner needs to review, prioritizing
- * FSRS due cards, then weak/learning words, then remaining vocabulary.
+ * Step 1: Select 15-30 words in the target language that the learner needs to review,
+ * prioritizing FSRS due cards, then weak/learning words, then remaining vocabulary.
  */
-export function selectDueVocabulary(words: Word[], min = 15, max = 30): Word[] {
-  if (words.length === 0) return [];
-  const due = words
+export function selectDueVocabulary(
+  words: Word[],
+  min = 15,
+  max = 30,
+  targetLanguage?: string,
+): Word[] {
+  const filtered = words.filter((w) => matchesTargetLanguage(w, targetLanguage));
+  if (filtered.length === 0) return [];
+  const due = filtered
     .filter((w) => isWordDue(w))
     .sort((a, b) => a.strength - b.strength || b.lapses - a.lapses);
 
@@ -66,9 +88,9 @@ export function selectDueVocabulary(words: Word[], min = 15, max = 30): Word[] {
   }
 
   if (selected.size < min) {
-    const rest = words
+    const rest = filtered
       .filter((w) => !selected.has(w.id))
-      .sort((a, b) => a.strength - b.strength || a.dueInDays - b.dueInDays);
+      .sort((a, b) => a.strength - b.strength || getWordDueInDays(a) - getWordDueInDays(b));
     for (const w of rest) {
       if (selected.size >= Math.min(max, Math.max(min, due.length))) break;
       selected.set(w.id, w);
@@ -79,34 +101,134 @@ export function selectDueVocabulary(words: Word[], min = 15, max = 30): Word[] {
 }
 
 /**
- * Step 2: Determine target CEFR level from user preferences or vocabulary strength.
+ * Step 2: Determine target CEFR level from user preferences (never inferred from word count/strength).
  */
-export function determineTargetLevel(words: Word[], preferredLevel?: string): string {
+export function determineTargetLevel(_words: Word[], preferredLevel?: string): string {
   if (preferredLevel && (CEFR_LEVELS as readonly string[]).includes(preferredLevel)) {
     return preferredLevel;
   }
-  if (words.length === 0) return 'B1';
-  const avgStrength = words.reduce((sum, w) => sum + w.strength, 0) / words.length;
-  if (avgStrength < 25) return 'A2';
-  if (avgStrength < 55) return 'B1';
-  if (avgStrength < 80) return 'B2';
-  return 'C1';
+  return 'B1';
 }
 
 function normalizeText(text: string): string {
   return text.toLowerCase().replace(/[^\p{L}\p{N}\s'-]/gu, ' ');
 }
 
+const DUTCH_SEPARABLE_PREFIXES = [
+  'onder',
+  'tegen',
+  'terug',
+  'samen',
+  'achter',
+  'binnen',
+  'buiten',
+  'voor',
+  'over',
+  'door',
+  'open',
+  'vast',
+  'aan',
+  'uit',
+  'mee',
+  'toe',
+  'weg',
+  'af',
+  'bij',
+  'in',
+  'na',
+  'om',
+  'op',
+] as const;
+
+const INFLECTION_SUFFIXES = ['', 'e', 'en', 'er', 's', 'es', 't', 'd', 'de', 'den', 'te', 'ten'];
+
+function buildInflectedForms(word: string): Set<string> {
+  const forms = new Set<string>([word]);
+  if (word.length < 3) return forms;
+
+  for (const suffix of INFLECTION_SUFFIXES) {
+    forms.add(`${word}${suffix}`);
+  }
+
+  // Handle -en infinitives/plurals (e.g. beslissen -> beslist, besliste; voorkomen -> komt)
+  if (word.endsWith('en') && word.length > 4) {
+    const rawStem = word.slice(0, -2);
+    const stems = [rawStem];
+    // Collapse doubled final consonant (e.g. beslissen -> beslis, pakken -> pak)
+    if (rawStem.length >= 3 && rawStem.at(-1) === rawStem.at(-2)) {
+      stems.push(rawStem.slice(0, -1));
+    }
+    // Restore voiced f/s -> v/z or open vowel doubling isn't needed for exact forms, add standard endings
+    for (const stem of stems) {
+      for (const suffix of INFLECTION_SUFFIXES) {
+        forms.add(`${stem}${suffix}`);
+      }
+    }
+  }
+
+  return forms;
+}
+
+function splitDutchSeparableVerb(word: string): { prefix: string; base: string } | null {
+  for (const prefix of DUTCH_SEPARABLE_PREFIXES) {
+    if (word.startsWith(prefix) && word.length >= prefix.length + 4) {
+      const base = word.slice(prefix.length);
+      if (base.endsWith('en')) {
+        return { prefix, base };
+      }
+    }
+  }
+  return null;
+}
+
+function matchesSingleWord(
+  word: string,
+  sentenceTokensList: string[][],
+): boolean {
+  const inflected = buildInflectedForms(word);
+  const sep = splitDutchSeparableVerb(word);
+
+  if (sep) {
+    // Participle with -ge- infix: e.g. voorgekomen, opgebeld, aangekomen
+    const participleForms = buildInflectedForms(`${sep.prefix}ge${sep.base}`);
+    for (const form of participleForms) {
+      inflected.add(form);
+    }
+  }
+
+  for (const sentenceTokens of sentenceTokensList) {
+    if (sentenceTokens.some((tok) => inflected.has(tok))) {
+      return true;
+    }
+    // Separated finite verb + particle in the same sentence: e.g. "komt voor"
+    if (sep) {
+      const baseForms = buildInflectedForms(sep.base);
+      const hasParticle = sentenceTokens.includes(sep.prefix);
+      const hasVerb = sentenceTokens.some((tok) => baseForms.has(tok));
+      if (hasParticle && hasVerb) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
 /**
  * Step 4: Validate that target vocabulary appears in the generated story
- * (supports exact phrase match or stem prefix for inflected forms).
+ * using bounded inflectional forms and Dutch separable-verb matching.
  */
 export function validateTargetWordCoverage(
   paragraphs: string[],
   targetWords: string[],
 ): { coveredWords: string[]; missingWords: string[]; coverageRate: number } {
-  const fullText = normalizeText(paragraphs.join(' '));
-  const tokens = fullText.split(/\s+/).filter(Boolean);
+  const sentences = paragraphs
+    .join(' ')
+    .split(/[.!?]+/)
+    .map((s) => normalizeText(s).trim())
+    .filter(Boolean);
+  const sentenceTokensList = sentences.map((s) => s.split(/\s+/).filter(Boolean));
+  const fullNormalized = sentences.join(' ');
 
   const coveredWords: string[] = [];
   const missingWords: string[] = [];
@@ -115,18 +237,20 @@ export function validateTargetWordCoverage(
     const cleanTerm = normalizeText(term).trim();
     if (!cleanTerm) continue;
 
-    const parts = cleanTerm.split(/\s+/);
+    const parts = cleanTerm.split(/\s+/).filter(Boolean);
     let found = false;
 
     if (parts.length > 1) {
-      // Multi-word phrase: check phrase or head+tail tokens
-      const tail = parts[parts.length - 1] ?? '';
-      found =
-        fullText.includes(cleanTerm) ||
-        (tail.length > 3 && tokens.some((tok) => tok.startsWith(tail.slice(0, -1))));
+      if (fullNormalized.includes(cleanTerm)) {
+        found = true;
+      } else {
+        // Multi-word expression (e.g. "zich voordoen"): all parts match in the same sentence
+        found = sentenceTokensList.some((tokens) =>
+          parts.every((part) => matchesSingleWord(part, [tokens])),
+        );
+      }
     } else {
-      const stem = cleanTerm.length > 4 ? cleanTerm.slice(0, -1) : cleanTerm;
-      found = tokens.some((tok) => tok === cleanTerm || (stem.length >= 3 && tok.startsWith(stem)));
+      found = matchesSingleWord(cleanTerm, sentenceTokensList);
     }
 
     if (found) {
@@ -142,13 +266,8 @@ export function validateTargetWordCoverage(
 }
 
 async function resolveGroqKey(): Promise<string> {
-  if (typeof chrome !== 'undefined' && chrome.storage?.local) {
-    const s = await chrome.storage.local.get(['groqApiKey']);
-    const key = String(s.groqApiKey ?? '').trim();
-    if (key) return key;
-  }
-  const fallbackKey = await extensionStorage.get<string>('apiKey', '');
-  return fallbackKey.trim();
+  const { groq } = await getApiKeys();
+  return groq;
 }
 
 const STORY_SCHEMA = {
@@ -302,6 +421,13 @@ function buildOfflineFallbackStory(
   };
 }
 
+export function getLocalDateKey(date = new Date()): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
 /**
  * Full daily story generation pipeline:
  * 1. Select 15-30 due vocabulary words
@@ -313,8 +439,8 @@ export async function generateDailyStory(
   words: Word[],
   options: { targetLanguage: string; preferredLevel?: string; allowOfflineFallback?: boolean },
 ): Promise<GeneratedStory> {
-  const dateKey = new Date().toISOString().slice(0, 10);
-  const selected = selectDueVocabulary(words, 15, 30);
+  const dateKey = getLocalDateKey();
+  const selected = selectDueVocabulary(words, 15, 30, options.targetLanguage);
   const level = determineTargetLevel(selected, options.preferredLevel);
   const langName = LANGUAGE_NAMES[options.targetLanguage] ?? options.targetLanguage;
   const targetTerms = selected.map((w) => w.term);
@@ -332,24 +458,13 @@ Write a coherent, engaging short story (3-5 paragraphs, ~180-300 words) in ${lan
 Also create exactly 4 multiple-choice exercises (2 with type "comprehension" testing story meaning, and 2 with type "grammar" testing word usage/grammar from the story).
 Each exercise must have 4 options and a valid 0-based answerIndex (0-3) plus a concise explanation in English.`;
 
-  let raw = await requestStoryFromGroq(apiKey, systemPrompt, {
+  const raw = await requestStoryFromGroq(apiKey, systemPrompt, {
     targetLanguage: langName,
     level,
     targetWords: selected.map((w) => ({ term: w.term, translation: w.translation, pos: w.partOfSpeech })),
   });
 
-  let coverage = validateTargetWordCoverage(raw.paragraphs, targetTerms);
-
-  // If coverage is below 80% and there are missing words, run one revision pass.
-  if (coverage.coverageRate < 80 && coverage.missingWords.length > 0) {
-    const revisionPrompt = `Revise the ${langName} story at CEFR ${level} so that it naturally includes these missing target words: ${coverage.missingWords.join(', ')}. Keep the story coherent and keep all 4 exercises accurate.`;
-    raw = await requestStoryFromGroq(apiKey, revisionPrompt, {
-      previousTitle: raw.title,
-      previousParagraphs: raw.paragraphs,
-      missingWords: coverage.missingWords,
-    });
-    coverage = validateTargetWordCoverage(raw.paragraphs, targetTerms);
-  }
+  const coverage = validateTargetWordCoverage(raw.paragraphs, targetTerms);
 
   const exercises: StoryExercise[] = (raw.exercises ?? []).slice(0, 6).map((ex, idx) => ({
     id: `ex_${idx + 1}`,

@@ -17,10 +17,13 @@ export type Word = {
   term: string
   translation: string
   definition?: string
-  partOfSpeech: 'noun' | 'verb' | 'adjective' | 'adverb' | 'phrase'
+  sense?: string
+  partOfSpeech: 'noun' | 'verb' | 'adjective' | 'adverb' | 'phrase' | 'unknown'
   example: string
   exampleTranslation?: string
   language?: string
+  targetLanguage?: string
+  identityKey?: string
   status: WordStatus
   strength: number
   dueInDays: number
@@ -30,7 +33,12 @@ export type Word = {
   fsrs?: SerializedFSRSCard
 }
 
-export const initialWords: Word[] = [
+export const EMPTY_WORDS: Word[] = []
+
+/** Storage key that changes whenever the vocabulary collection is modified. */
+export const VOCAB_REVISION_KEY = 'vocab-revision'
+
+export const demoWords: Word[] = [
   { id: 'w1', term: 'gezellig', translation: 'cosy, convivial', partOfSpeech: 'adjective', example: 'Het was een gezellige avond met vrienden.', status: 'mastered', strength: 94, dueInDays: 21, lapses: 0, source: 'NOS article', tags: ['culture'] },
   { id: 'w2', term: 'afspraak', translation: 'appointment, agreement', partOfSpeech: 'noun', example: 'Ik heb morgen een afspraak bij de tandarts.', status: 'mastered', strength: 88, dueInDays: 12, lapses: 1, source: 'Manual', tags: ['daily life'] },
   { id: 'w3', term: 'ondanks', translation: 'despite', partOfSpeech: 'adverb', example: 'Ondanks de regen gingen we wandelen.', status: 'learning', strength: 52, dueInDays: 0, lapses: 3, source: 'De Volkskrant', tags: ['connectors'] },

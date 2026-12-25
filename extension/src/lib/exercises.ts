@@ -1,4 +1,5 @@
 import { normalizeHistoryWordKey, parseHistoryEntries } from './history';
+import { getContextualTranslation } from './lookup';
 import type { Word } from './vocab-data';
 
 export const EXERCISE_TYPES = [
@@ -156,9 +157,8 @@ export function collectEncounteredWords(
     const result = entry.result;
 
     const translation =
-      nonEmpty(saved?.translation) ||
-      nonEmpty(result?.sense_summary) ||
-      nonEmpty(result?.meanings?.[0]?.definition);
+      getContextualTranslation(result) ||
+      nonEmpty(saved?.translation);
     if (!translation) continue;
 
     const examples: ExerciseExample[] = [];
@@ -181,9 +181,14 @@ export function collectEncounteredWords(
 
     const primaryExample = examples[0];
     const definition =
+      nonEmpty(result?.entry?.definition) ||
       nonEmpty(result?.meanings?.[0]?.definition) ||
       nonEmpty(saved?.definition) ||
       translation;
+    const partOfSpeech =
+      nonEmpty(result?.entry?.part_of_speech) ||
+      nonEmpty(result?.meanings?.[0]?.part_of_speech) ||
+      nonEmpty(saved?.partOfSpeech);
 
     seen.add(key);
     collected.push({
@@ -199,9 +204,7 @@ export function collectEncounteredWords(
         entry.targetLang ||
         fallbackLanguage ||
         'nl',
-      ...(nonEmpty(result?.meanings?.[0]?.part_of_speech) || nonEmpty(saved?.partOfSpeech)
-        ? { partOfSpeech: nonEmpty(result?.meanings?.[0]?.part_of_speech) || nonEmpty(saved?.partOfSpeech) }
-        : {}),
+      ...(partOfSpeech ? { partOfSpeech } : {}),
       source: 'history',
       lookedUpAt: entry.lookedUpAt,
     });
