@@ -1,5 +1,3 @@
-'use client'
-
 import { useCallback, useEffect } from 'react'
 import useSWR from 'swr'
 import { extensionStorage } from '@/lib/extension-storage'

@@ -20,7 +20,7 @@ import {getLocalDateKey} from './story-generator';
  * chrome.storage log list is only a capped recent-events cache.
  */
 
-const BACKFILL_MARKER = 'logs-backfilled';
+export const BACKFILL_MARKER = 'logs-backfilled';
 const LEGACY_MIGRATION_MARKER = 'legacy-history-migrated';
 
 export type ReviewRecord = ReviewRow;

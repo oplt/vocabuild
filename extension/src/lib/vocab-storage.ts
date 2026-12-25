@@ -3,8 +3,10 @@ import type {Table} from 'dexie';
 import {extensionStorage} from './extension-storage';
 import {
     buildWordIdentityKey,
+    EXERCISE_ATTEMPTS_STORAGE_KEY,
     getWordIdentityKey,
     normalizeWord,
+    REVIEW_LOGS_STORAGE_KEY,
     type FSRSReviewLogEntry,
 } from './fsrs';
 import {
@@ -15,7 +17,7 @@ import {
     toReviewRow,
     type WordRow,
 } from './local-database';
-import {ensureReviewHistoryReady} from './review-history';
+import {BACKFILL_MARKER, ensureReviewHistoryReady} from './review-history';
 import {
     VOCAB_REVISION_KEY,
     type SerializedFSRSCard,
@@ -275,13 +277,13 @@ function parseLegacyWord(value: unknown, index: number, now: number): Word | nul
 
     let recoveredCreatedAt: number | undefined;
     if (typeof value.createdAt === 'number' && Number.isFinite(value.createdAt)) {
-      recoveredCreatedAt = value.createdAt;
+        recoveredCreatedAt = value.createdAt;
     } else {
-      const match = id.match(/^w_?(\d{13})(?:_|$)/);
-      if (match?.[1]) {
-        const ts = Number(match[1]);
-        if (Number.isFinite(ts)) recoveredCreatedAt = ts;
-      }
+        const match = id.match(/^w_?(\d{13})(?:_|$)/);
+        if (match?.[1]) {
+            const ts = Number(match[1]);
+            if (Number.isFinite(ts)) recoveredCreatedAt = ts;
+        }
     }
 
     return {
@@ -360,8 +362,20 @@ async function ensureUniqueId(words: Table<StoredWord, string>, baseId: string):
     return candidate;
 }
 
+// Revisions published by this context. The revision listener uses them to skip
+// a revalidation for a write that already updated the cache in place.
+const LOCAL_REVISION_LIMIT = 16;
+let localRevisions: string[] = [];
+
+/** True when the revision was published by this extension context. */
+export function isLocalVocabularyRevision(value: unknown): boolean {
+    return typeof value === 'string' && localRevisions.includes(value);
+}
+
 async function notifyVocabularyChange(): Promise<void> {
     const revision = `${Date.now()}:${Math.random().toString(36).slice(2, 10)}`;
+    // Recorded before the write because the fallback listener fires on set().
+    localRevisions = [...localRevisions, revision].slice(-LOCAL_REVISION_LIMIT);
     try {
         await extensionStorage.set(VOCAB_REVISION_KEY, revision);
     } catch (error) {
@@ -388,9 +402,9 @@ async function migrateLegacyWords(): Promise<void> {
                 if (seen.has(identityKey)) return;
                 seen.add(identityKey);
                 const createdAt =
-                  typeof parsed.createdAt === 'number' && Number.isFinite(parsed.createdAt)
-                    ? parsed.createdAt
-                    : now - records.length;
+                    typeof parsed.createdAt === 'number' && Number.isFinite(parsed.createdAt)
+                        ? parsed.createdAt
+                        : now - records.length;
                 records.push(
                     toStoredWord(parsed, identityKey, createdAt, now, new Date(now)),
                 );
@@ -433,31 +447,92 @@ export async function listWords(): Promise<Word[]> {
 }
 
 export async function listWordsPage(
-  page = 0,
-  pageSize = 100,
+    page = 0,
+    pageSize = 100,
 ): Promise<Word[]> {
-  await ensureMigrated();
+    await ensureMigrated();
 
-  const db = getDatabase();
+    const db = getDatabase();
 
-  const limit = Math.min(
-    200,
-    Math.max(1, Math.floor(pageSize)),
-  );
+    const limit = Math.min(
+        200,
+        Math.max(1, Math.floor(pageSize)),
+    );
 
-  const offset =
-    Math.max(0, Math.floor(page)) * limit;
+    const offset =
+        Math.max(0, Math.floor(page)) * limit;
 
-  const rows = await db.words
-    .orderBy('createdAt')
-    .reverse()
-    .offset(offset)
-    .limit(limit)
-    .toArray();
+    const rows = await db.words
+        .orderBy('createdAt')
+        .reverse()
+        .offset(offset)
+        .limit(limit)
+        .toArray();
 
-  return rows.map((row) =>
-    normalizeWord(toPublicWord(row)),
-  );
+    return rows.map((row) =>
+        normalizeWord(toPublicWord(row)),
+    );
+}
+
+export interface SearchWordsOptions {
+    query?: string;
+    status?: WordStatus;
+    tag?: string;
+    page?: number;
+    pageSize?: number;
+}
+
+export async function searchWords(
+    options: SearchWordsOptions = {},
+): Promise<{ words: Word[]; total: number }> {
+    await ensureMigrated();
+
+    const {
+        query = '',
+        status,
+        tag,
+        page = 0,
+        pageSize = 100,
+    } = options;
+
+    const db = getDatabase();
+    const limit = Math.min(200, Math.max(1, Math.floor(pageSize)));
+    const offset = Math.max(0, Math.floor(page)) * limit;
+
+    const lowerQuery = query.trim().toLowerCase();
+    let collection = db.words.toCollection();
+
+    // Filter by status if provided
+    if (status) {
+        collection = db.words.where('status').equals(status);
+    }
+
+    const allRows = await collection.toArray();
+
+    // Filter by query and tag in memory (IndexedDB doesn't support multi-field search efficiently)
+    const filtered = allRows.filter((row) => {
+        const matchesQuery =
+            !lowerQuery ||
+            row.term.toLowerCase().includes(lowerQuery) ||
+            row.translation.toLowerCase().includes(lowerQuery);
+
+        const matchesTag = !tag || row.tags.includes(tag);
+
+        return matchesQuery && matchesTag;
+    });
+
+    // Sort by createdAt descending
+    filtered.sort((a, b) => b.createdAt - a.createdAt);
+
+    const total = filtered.length;
+    const pageRows = filtered.slice(offset, offset + limit);
+
+    return {
+        words: pageRows.map((row) =>
+            normalizeWord(toPublicWord(row)),
+        ),
+        total,
+    };
 }
 
 export async function addWord(input: Word): Promise<Word> {
@@ -492,6 +567,76 @@ export async function addWord(input: Word): Promise<Word> {
 
     await notifyVocabularyChange();
     return toPublicWord(saved);
+}
+
+/**
+ * Adds several words in one transaction and publishes one revision. Words that
+ * already exist by identity are returned unchanged.
+ */
+export async function addWords(
+    inputs: readonly Word[],
+): Promise<Word[]> {
+    const parsedWords = inputs.map((input) => {
+        const parsed = sanitizeWordPayload(input);
+
+        if (!parsed) {
+            throw new Error('Invalid vocabulary word.');
+        }
+
+        return parsed;
+    });
+
+    if (parsedWords.length === 0) return [];
+
+    await ensureMigrated();
+
+    const db = getDatabase();
+
+    const saved = await db.transaction(
+        'rw',
+        db.words,
+        async () => {
+            const results: Word[] = [];
+
+            for (const word of parsedWords) {
+                const identityKey = deriveIdentityKey(word);
+
+                const existing = await db.words
+                    .where('identityKey')
+                    .equals(identityKey)
+                    .first();
+
+                if (existing) {
+                    results.push(toPublicWord(existing));
+                    continue;
+                }
+
+                const now = Date.now();
+                const record = toStoredWord(
+                    {
+                        ...word,
+                        id: await ensureUniqueId(
+                            db.words,
+                            word.id,
+                        ),
+                    },
+                    identityKey,
+                    await nextCreatedAt(db.words, now),
+                    now,
+                    new Date(now),
+                );
+
+                await db.words.add(record);
+
+                results.push(toPublicWord(record));
+            }
+
+            return results;
+        },
+    );
+
+    await notifyVocabularyChange();
+    return saved;
 }
 
 export async function updateWord(
@@ -627,12 +772,80 @@ export async function clearVocabulary(): Promise<void> {
     await notifyVocabularyChange();
 }
 
+/**
+ * Removes the vocabulary and every learning record derived from it: review
+ * events, daily aggregates, the capped chrome.storage log cache and the
+ * exercise attempts. Settings expose this apart from `clearVocabulary`, which
+ * only empties the deck.
+ */
+export async function resetAllLearningData(): Promise<void> {
+    await ensureMigrated();
+    await ensureReviewHistoryReady();
+
+    const db = getDatabase();
+
+    await db.transaction(
+        'rw',
+        db.words,
+        db.reviews,
+        db.daily,
+        db.meta,
+        async () => {
+            await db.words.clear();
+            await db.reviews.clear();
+            await db.daily.clear();
+
+            // Prevent obsolete cached logs from being reimported.
+            await db.meta.put({
+                key: BACKFILL_MARKER,
+                value: true,
+            });
+        },
+    );
+
+    await extensionStorage.remove(REVIEW_LOGS_STORAGE_KEY);
+    await extensionStorage.remove(EXERCISE_ATTEMPTS_STORAGE_KEY);
+
+    await notifyVocabularyChange();
+}
+
 export async function replaceAllWords(inputs: readonly Word[]): Promise<void> {
     const parsedWords: Word[] = [];
     for (const input of inputs) {
         const parsed = sanitizeWordPayload(input);
         if (!parsed) throw new Error('Invalid vocabulary word.');
         parsedWords.push(parsed);
+    }
+
+    const ids = new Set<string>();
+    const identities = new Set<string>();
+
+    for (const word of parsedWords) {
+        const identity = deriveIdentityKey(word);
+
+        if (ids.has(word.id)) {
+            throw new Error(
+                `Duplicate vocabulary ID: ${word.id}`,
+            );
+        }
+
+        if (identities.has(identity)) {
+            throw new Error(
+                `Duplicate vocabulary identity: ${word.term}`,
+            );
+        }
+
+        ids.add(word.id);
+        identities.add(identity);
+    }
+
+    if (
+        typeof window !== 'undefined' &&
+        !window.confirm(
+            'Importing vocabulary will replace all existing saved words. Continue?',
+        )
+    ) {
+        return;
     }
 
     await ensureMigrated();
@@ -674,7 +887,9 @@ export async function applyReview(
     update: ReviewUpdate,
 ): Promise<Word | null> {
     const word = sanitizeWordPayload(update.word);
-    const previousWord = sanitizeWordPayload(update.previousWord);
+    const previousWord = sanitizeWordPayload(
+        update.previousWord,
+    );
 
     if (!word || !previousWord) {
         throw new Error('Invalid review payload.');
@@ -685,6 +900,18 @@ export async function applyReview(
         update.log.wordId !== word.id
     ) {
         throw new Error('Review word identity mismatch.');
+    }
+
+    const row = toReviewRow(update.log, previousWord);
+
+    if (
+        !row ||
+        !row.id ||
+        !['again', 'hard', 'good', 'easy'].includes(
+            row.rating,
+        )
+    ) {
+        throw new Error('Invalid review event.');
     }
 
     await ensureMigrated();
@@ -702,55 +929,41 @@ export async function applyReview(
 
             if (!existing) return null;
 
-            if (previousWord.id !== word.id) {
-              throw new Error('Review word identity mismatch.');
-            }
-
-            if (
-              JSON.stringify(existing.fsrs ?? null) !==
-              JSON.stringify(previousWord.fsrs ?? null)
-            ) {
-              throw new Error(
-                'This card has changed. Refresh and review it again.',
-              );
-            }
-
-            const row = toReviewRow(update.log, previousWord);
-
-            if (!row) {
-                throw new Error('Invalid review event.');
-            }
-
-            // Repeated review requests must not modify the card.
+            // Handle retries before checking stale state.
             const existingReview = await db.reviews.get(row.id);
 
             if (existingReview) {
-                if (existingReview.wordId !== word.id) {
+                if (
+                    existingReview.wordId !== word.id ||
+                    existingReview.rating !== row.rating ||
+                    existingReview.reviewedAtMs !== row.reviewedAtMs
+                ) {
                     throw new Error('Review ID collision.');
                 }
 
                 return existing;
             }
 
-            // Reject stale FSRS card states.
-            const currentCard = JSON.stringify(
-                existing.fsrs ?? null,
-            );
-
-            const previousCard = JSON.stringify(
-                previousWord.fsrs ?? null,
-            );
-
-            if (currentCard !== previousCard) {
+            if (
+                JSON.stringify(existing.fsrs ?? null) !==
+                JSON.stringify(previousWord.fsrs ?? null)
+            ) {
                 throw new Error(
-                    'The vocabulary card has changed. Refresh and retry.',
+                    'This card has changed. Refresh and retry.',
                 );
             }
 
             const now = Date.now();
 
             const record = toStoredWord(
-                word,
+                {
+                    ...toPublicWord(existing),
+                    fsrs: word.fsrs,
+                    status: word.status,
+                    strength: word.strength,
+                    dueInDays: word.dueInDays,
+                    lapses: word.lapses,
+                },
                 existing.identityKey,
                 existing.createdAt,
                 now,
@@ -760,13 +973,11 @@ export async function applyReview(
             await db.words.put(record);
             await db.reviews.add(row);
 
-            const dayStats = {
-                ...(await db.daily.get(row.day) ??
-                    emptyDailyStats(row.day)),
-            };
+            const dayStats =
+                (await db.daily.get(row.day)) ??
+                emptyDailyStats(row.day);
 
-            addDailyReview(dayStats, update.log.rating);
-
+            addDailyReview(dayStats, row.rating);
             await db.daily.put(dayStats);
 
             return record;
@@ -817,7 +1028,20 @@ export async function undoReview(reviewId: string): Promise<Word | null> {
         if (!previous || !existing) return null;
 
         const now = Date.now();
-        const record = toStoredWord(previous, existing.identityKey, existing.createdAt, now, new Date(now));
+        const record = toStoredWord(
+            {
+                ...toPublicWord(existing),
+                fsrs: previous.fsrs,
+                status: previous.status,
+                strength: previous.strength,
+                dueInDays: previous.dueInDays,
+                lapses: previous.lapses,
+            },
+            existing.identityKey,
+            existing.createdAt,
+            now,
+            new Date(now),
+        );
         await db.words.put(record);
 
         await db.reviews.delete(id);

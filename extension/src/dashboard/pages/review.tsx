@@ -1,5 +1,3 @@
-'use client'
-
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { RotateCcw, Undo2, Volume2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -48,6 +46,10 @@ function speakTerm(term: string, lang?: string) {
   }
 }
 
+function normalizeAnswer(value: string) {
+  return value.normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase()
+}
+
 export function ReviewPage({
   words,
   onApplyReview,
@@ -67,6 +69,9 @@ export function ReviewPage({
   const cardShownAtRef = useRef(Date.now())
   const gradingRef = useRef(false)
   const lastGradeAtRef = useRef(0)
+  // Synchronous lock keyed by word id: a second submit for the same card in
+  // the same tick is ignored before React applies the checked state.
+  const clozeLockRef = useRef<string | null>(null)
   const [mode, setMode] = useState<Mode>('flashcards')
   const [index, setIndex] = useState(0)
   const [revealed, setRevealed] = useState(false)
@@ -95,6 +100,7 @@ export function ReviewPage({
   const currentId = current?.id ?? ''
   useEffect(() => {
     cardShownAtRef.current = Date.now()
+    clozeLockRef.current = null
   }, [currentId])
   const done = index >= queue.length || !current
   const schedule = current ? previewSchedule(current) : null
@@ -178,10 +184,22 @@ export function ReviewPage({
 
   const checkCloze = (e: React.FormEvent) => {
     e.preventDefault()
-    if (!current) return
+
+    if (
+      !current ||
+      checked !== null ||
+      pending ||
+      !answer.trim()
+    ) {
+      return
+    }
+
+    if (clozeLockRef.current === current.id) return
+    clozeLockRef.current = current.id
+
     const now = new Date()
     const durationMs = Math.min(300_000, Math.max(0, now.getTime() - cardShownAtRef.current))
-    const ok = answer.trim().toLowerCase() === current.term.toLowerCase()
+    const ok = normalizeAnswer(answer) === normalizeAnswer(current.term)
     const attempt: ExerciseAttemptEntry = {
       id: `ex_${now.getTime()}_${Math.random().toString(36).slice(2, 7)}`,
       type: 'cloze',
@@ -198,20 +216,46 @@ export function ReviewPage({
   }
 
   const restart = () => {
-    setIndex(0)
-    setResults([])
-    setRevealed(false)
-    setChecked(null)
+    if (gradingRef.current) return;
+
+    setIndex(0);
+    setResults([]);
+    setUndoIds([]);
+    setRevealed(false);
+    setChecked(null);
+    setAnswer('');
+    setError(null);
+
+    cardShownAtRef.current = Date.now();
   }
 
   const clozeSentence = (() => {
-    if (!current) return ''
-    if (!current.example) return `_____ (${current.translation})`
-    const firstToken = current.term.trim().split(/\s+/)[0] ?? ''
-    const stem = firstToken.length > 2 ? firstToken.slice(0, -1) : firstToken
-    if (!stem) return `_____ (${current.translation})`
-    const escaped = stem.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-    return current.example.replace(new RegExp(escaped + '\\w*', 'i'), '_____')
+    if (!current) return '';
+
+    const term = current.term.trim();
+
+    if (!current.example || !term) {
+      return `_____ (${current.translation})`;
+    }
+
+    const escaped = term.replace(
+      /[.*+?^${}()|[\]\\]/g,
+      '\\$&',
+    );
+
+    const pattern = new RegExp(
+      `(^|[^\\p{L}\\p{M}])(${escaped})(?=$|[^\\p{L}\\p{M}])`,
+      'iu',
+    );
+
+    if (!pattern.test(current.example)) {
+      return `_____ (${current.translation})`;
+    }
+
+    return current.example.replace(
+      pattern,
+      '$1_____',
+    );
   })()
 
   return (

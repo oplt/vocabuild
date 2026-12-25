@@ -1,5 +1,3 @@
-'use client'
-
 import { useEffect, useState } from 'react'
 import { useAppTheme } from '@/components/AppThemeProvider'
 import { Button } from '@/components/ui/button'
@@ -70,17 +68,21 @@ export function SettingsPage({
   settings: storedSettings,
   onSave,
   onResetVocabulary,
+  onResetAllLearningData,
   onLoadDemoVocabulary,
 }: {
   settings: UnifiedSettings
   onSave: (next: UnifiedSettings) => Promise<unknown>
   onResetVocabulary: () => Promise<unknown>
+  onResetAllLearningData: () => Promise<unknown>
   onLoadDemoVocabulary: () => Promise<unknown>
 }) {
   const { mode: themeMode, setMode: setThemeMode } = useAppTheme()
   const [draft, setDraft] = useState<UnifiedSettings>(storedSettings)
   const [excludedText, setExcludedText] = useState(() => storedSettings.excludedDomains.join(', '))
   const [status, setStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle')
+  const [resetOpen, setResetOpen] = useState(false)
+  const [resetState, setResetState] = useState<'idle' | 'running' | 'done' | 'error'>('idle')
 
   useEffect(() => {
     setDraft(storedSettings)
@@ -90,6 +92,25 @@ export function SettingsPage({
   const set = <K extends keyof UnifiedSettings>(key: K, value: UnifiedSettings[K]) => {
     setDraft((prev) => ({ ...prev, [key]: value }))
     setStatus('idle')
+  }
+
+  useEffect(() => {
+    if (!resetOpen) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && resetState !== 'running') setResetOpen(false)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [resetOpen, resetState])
+
+  const resetLearningData = async () => {
+    setResetState('running')
+    try {
+      await onResetAllLearningData()
+      setResetState('done')
+    } catch {
+      setResetState('error')
+    }
   }
 
   const save = async () => {
@@ -385,7 +406,23 @@ export function SettingsPage({
               >
                 Clear vocabulary
               </Button>
+              <Button
+                variant="outline"
+                aria-haspopup="dialog"
+                onClick={() => {
+                  setResetState('idle')
+                  setResetOpen(true)
+                }}
+              >
+                Reset all learning data…
+              </Button>
             </div>
+          </div>
+          <div className="mt-3 border-t pt-3 text-sm leading-relaxed text-muted-foreground">
+            <p className="font-medium text-foreground">Clear vocabulary</p>
+            <p>Removes the saved words only. Review history and progress stay.</p>
+            <p className="mt-2 font-medium text-foreground">Reset all learning data</p>
+            <p>Also removes review history, daily statistics, recent review logs and exercise attempts.</p>
           </div>
         </Panel>
 
@@ -402,6 +439,50 @@ export function SettingsPage({
           </p>
         </div>
       </div>
+
+      {resetOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 p-4"
+          onClick={() => resetState !== 'running' && setResetOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="reset-learning-title"
+            aria-describedby="reset-learning-body"
+            className="w-full max-w-md rounded-lg border bg-card p-5 shadow-lg"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <h2 id="reset-learning-title" className="text-base font-medium">
+              Reset all learning data?
+            </h2>
+            <p id="reset-learning-body" className="mt-2 text-sm leading-relaxed text-muted-foreground">
+              This removes the vocabulary, every review event, the daily statistics, the recent
+              review logs and the exercise attempts. It cannot be undone.
+            </p>
+            <p role="status" className={cn('mt-3 text-sm', resetState === 'error' ? 'text-destructive' : 'text-mastered')}>
+              {resetState === 'done' && 'All learning data was reset.'}
+              {resetState === 'error' && 'Could not reset the learning data.'}
+            </p>
+            <div className="mt-4 flex justify-end gap-2">
+              <Button
+                variant="outline"
+                disabled={resetState === 'running'}
+                onClick={() => setResetOpen(false)}
+              >
+                Cancel
+              </Button>
+              <Button
+                variant="destructive"
+                disabled={resetState === 'running'}
+                onClick={() => void resetLearningData()}
+              >
+                {resetState === 'running' ? 'Resetting…' : 'Reset everything'}
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

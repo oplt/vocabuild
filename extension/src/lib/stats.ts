@@ -260,12 +260,18 @@ export function computeAnalytics(
   exerciseAttempts: ExerciseAttemptEntry[],
   dailyGoal = DEFAULT_DAILY_GOAL,
   now = new Date(),
+  dailyStats?: DailyReviewStats[],
 ): AnalyticsMetrics {
-  const learning = computeLearningStats(words, reviewLogs, dailyGoal, now);
+  const learning = computeLearningStats(
+    words,
+    reviewLogs,
+    dailyGoal,
+    now,
+    dailyStats,
+  );
 
   // Review forecast: next 7 local days from FSRS due timestamps
   const dueForecast: GrowthPoint[] = [];
-  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
   for (let offset = 0; offset < 7; offset += 1) {
     const dayDate = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset);
     const dayStart = dayDate.getTime();
@@ -302,10 +308,26 @@ export function computeAnalytics(
   }
 
   // 30-day retention from review outcomes
-  const thirtyDaysAgo = startOfToday - 30 * 86_400_000;
+  const thirtyDaysAgo = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate() - 29,
+  ).getTime();
+
+  const endOfToday = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate() + 1,
+  ).getTime();
+
   const recentLogs = reviewLogs.filter((l) => {
-    const ts = Date.parse(l.reviewedAt);
-    return Number.isFinite(ts) && ts >= thirtyDaysAgo;
+    const timestamp = Date.parse(l.reviewedAt);
+
+    return (
+      Number.isFinite(timestamp) &&
+      timestamp >= thirtyDaysAgo &&
+      timestamp < endOfToday
+    );
   });
   const retention30d =
     recentLogs.length === 0

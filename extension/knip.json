@@ -2,15 +2,22 @@
   "entry": [
     "manifest.config.ts",
     "vite.config.ts",
+    "vitest.config.ts",
+    "dashboard.html",
     "src/background/serviceWorker.ts",
     "src/content/index.tsx",
+    "src/popup/index.html",
     "src/popup/main.tsx",
-    "src/dashboard/**/*.html",
-    "src/dashboard/main.tsx"
+    "src/dashboard/main.tsx",
+    "public/offscreen.js",
+    "tests/**/*.test.{ts,tsx}",
+    "tests/setup.ts"
   ],
   "project": [
     "src/**/*.{ts,tsx}",
-    "hooks/**/*.{ts,tsx}"
+    "hooks/**/*.{ts,tsx}",
+    "tests/**/*.{ts,tsx}",
+    "*.ts"
   ],
   "ignoreDependencies": [
     "@crxjs/vite-plugin",

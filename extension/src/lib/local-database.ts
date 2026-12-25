@@ -97,12 +97,32 @@ export function emptyDailyStats(day: string): DailyReviewStats {
 }
 
 export function addDailyReview(stats: DailyReviewStats, rating: ReviewGrade): void {
+  if (
+    !Object.prototype.hasOwnProperty.call(
+      RATING_FIELDS,
+      rating,
+    )
+  ) {
+    throw new Error('Invalid review rating.');
+  }
+
+  const field = RATING_FIELDS[rating];
+
   stats.reviews += 1;
-  stats[RATING_FIELDS[rating]] += 1;
+  stats[field] += 1;
 }
 
 /** Inverse of `addDailyReview`; counters never drop below zero. */
 export function removeDailyReview(stats: DailyReviewStats, rating: ReviewGrade): DailyReviewStats {
+  if (
+    !Object.prototype.hasOwnProperty.call(
+      RATING_FIELDS,
+      rating,
+    )
+  ) {
+    throw new Error('Invalid review rating.');
+  }
+
   const next: DailyReviewStats = { ...stats };
   next.reviews = Math.max(0, next.reviews - 1);
   const field = RATING_FIELDS[rating];

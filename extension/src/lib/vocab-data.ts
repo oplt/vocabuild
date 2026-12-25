@@ -199,57 +199,6 @@ export const demoWords: Word[] = [
     },
 ]
 
-export const summary = {
-    totalVocabulary: 1248,
-    mastered: 682,
-    dueToday: 24,
-    streakDays: 14,
-    dailyGoal: 30,
-    reviewedToday: 11,
-    retention30d: 87,
-    atRisk: 9,
-}
-
-export const growth = [
-    {day: 'Mon', value: 1172},
-    {day: 'Tue', value: 1181},
-    {day: 'Wed', value: 1199},
-    {day: 'Thu', value: 1196},
-    {day: 'Fri', value: 1219},
-    {day: 'Sat', value: 1232},
-    {day: 'Sun', value: 1248},
-]
-
-export const mastery = {mastered: 55, learning: 30, new: 15}
-
-export const retentionCurve = [
-    {day: 'D1', value: 96},
-    {day: 'D3', value: 92},
-    {day: 'D7', value: 89},
-    {day: 'D14', value: 86},
-    {day: 'D30', value: 83},
-    {day: 'D60', value: 79},
-    {day: 'D90', value: 76},
-]
-
-export const dueForecast = [
-    {day: 'Mon', value: 24},
-    {day: 'Tue', value: 31},
-    {day: 'Wed', value: 18},
-    {day: 'Thu', value: 42},
-    {day: 'Fri', value: 27},
-    {day: 'Sat', value: 15},
-    {day: 'Sun', value: 22},
-]
-
-export const accuracyByType = [
-    {label: 'Nouns', value: 91},
-    {label: 'Verbs', value: 84},
-    {label: 'Adjectives', value: 88},
-    {label: 'Adverbs & connectors', value: 67},
-    {label: 'Phrases', value: 72},
-]
-
 export type Article = {
     id: string
     title: string
@@ -263,7 +212,7 @@ export const articles: Article[] = [
     {
         id: 'a1',
         title: 'Steeds meer Nederlanders kiezen voor de fiets',
-        source: 'NOS · imported 2 days ago',
+        source: 'NOS · sample article',
         minutes: 4,
         newWords: 6,
         body: [
@@ -275,7 +224,7 @@ export const articles: Article[] = [
     {
         id: 'a2',
         title: 'Hoe je een gezellige werkplek creëert',
-        source: 'De Volkskrant · imported last week',
+        source: 'De Volkskrant · sample article',
         minutes: 6,
         newWords: 4,
         body: [
@@ -286,7 +235,7 @@ export const articles: Article[] = [
     {
         id: 'a3',
         title: 'Podcast: Leren onderhandelen (transcript)',
-        source: 'PDF · imported 3 weeks ago',
+        source: 'PDF · sample article',
         minutes: 12,
         newWords: 11,
         body: [

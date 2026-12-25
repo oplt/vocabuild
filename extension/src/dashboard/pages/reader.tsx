@@ -1,5 +1,3 @@
-'use client'
-
 import { useState } from 'react'
 import { FileUp, Plus } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -57,7 +55,7 @@ export function ReaderPage({ words, onAdd }: { words: Word[]; onAdd: (w: Word) =
 
   return (
     <div>
-      <PageHeader title="Reader" description="Saved words are underlined. Select any word to look it up or add it to your collection.">
+      <PageHeader title="Reader" description="Sample articles only — no articles are imported yet. Saved words are underlined. Select any word to look it up or add it to your collection.">
         <Button variant="secondary" size="sm">
           <FileUp className="size-4" aria-hidden="true" />
           Import
@@ -65,7 +63,7 @@ export function ReaderPage({ words, onAdd }: { words: Word[]; onAdd: (w: Word) =
       </PageHeader>
 
       <div className="grid gap-4 lg:grid-cols-[16rem_1fr]">
-        <ul className="flex flex-col gap-2" aria-label="Imported documents">
+        <ul className="flex flex-col gap-2" aria-label="Sample articles">
           {articles.map((a) => (
             <li key={a.id}>
               <button

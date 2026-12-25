@@ -1,21 +1,21 @@
-'use client'
-
 import { useMemo, useState } from 'react'
-import { Check, Download, Pencil, Plus, Search, Trash2, X } from 'lucide-react'
+import { Check, ChevronLeft, ChevronRight, Download, Pencil, Plus, Search, Trash2, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { buildLookupIdentityKey, createNewWordCard, getWordDueInDays, getWordIdentityKey, isWordDue, lookupResultToWord } from '@/lib/fsrs'
 import { loadHistory } from '@/lib/history'
 import { cn } from '@/lib/utils'
 import type { Word, WordStatus } from '@/lib/vocab-data'
+import { useWordSearch } from '@/hooks/use-word-search'
 import { PageHeader, StatusBadge } from '../primitives'
 
 const filters: ('all' | WordStatus | 'due')[] = ['all', 'due', 'new', 'learning', 'mastered']
+const PAGE_SIZE = 50
 
 const inputClass =
   'h-9 w-full rounded-md border bg-input/20 px-3 text-sm placeholder:text-muted-foreground focus-visible:outline-2 focus-visible:outline-ring'
 
 export function VocabularyPage({
-  words,
+  words: _words,
   onUpdate,
   onAdd,
   onRemove,
@@ -28,15 +28,35 @@ export function VocabularyPage({
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<(typeof filters)[number]>('all')
   const [tag, setTag] = useState<string | null>(null)
+  const [page, setPage] = useState(0)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [draft, setDraft] = useState<Word | null>(null)
   const [newTerm, setNewTerm] = useState('')
   const [newTranslation, setNewTranslation] = useState('')
   const [importStatus, setImportStatus] = useState<string | null>(null)
 
+  // Use the full words prop for tag extraction and import functionality
+  const tags = useMemo(() => Array.from(new Set(_words.flatMap((w) => w.tags))).sort(), [_words])
+
+  // Use the search hook for paginated, filtered results
+  const { words, total, isLoading } = useWordSearch({
+    query,
+    status: filter === 'due' ? undefined : filter,
+    tag,
+    page,
+    pageSize: PAGE_SIZE,
+  })
+
+  // For "due" filter, we need to filter in memory since it's not a status
+  const visible = filter === 'due'
+    ? words.filter((w) => isWordDue(w))
+    : words
+
+  const totalPages = Math.ceil(total / PAGE_SIZE)
+
   const importFromHistory = async () => {
     const entries = await loadHistory()
-    const existing = new Set(words.map((w) => getWordIdentityKey(w)))
+    const existing = new Set(_words.map((w) => getWordIdentityKey(w)))
     let added = 0
     for (const entry of entries) {
       if (!entry.result) continue
@@ -48,16 +68,6 @@ export function VocabularyPage({
     }
     setImportStatus(added > 0 ? `Imported ${added} flashcards from lookup history.` : 'All lookup history words are already in your deck.')
   }
-
-  const tags = useMemo(() => Array.from(new Set(words.flatMap((w) => w.tags))).sort(), [words])
-
-  const visible = words.filter((w) => {
-    const q = query.trim().toLowerCase()
-    const matchesQuery = !q || w.term.toLowerCase().includes(q) || w.translation.toLowerCase().includes(q)
-    const matchesFilter = filter === 'all' || (filter === 'due' ? isWordDue(w) : w.status === filter)
-    const matchesTag = !tag || w.tags.includes(tag)
-    return matchesQuery && matchesFilter && matchesTag
-  })
 
   const startEdit = (w: Word) => {
     setEditingId(w.id)
@@ -90,9 +100,25 @@ export function VocabularyPage({
     setNewTranslation('')
   }
 
+  // Reset page when filters change
+  const handleQueryChange = (value: string) => {
+    setQuery(value)
+    setPage(0)
+  }
+
+  const handleFilterChange = (f: typeof filter) => {
+    setFilter(f)
+    setPage(0)
+  }
+
+  const handleTagChange = (t: string | null) => {
+    setTag(t)
+    setPage(0)
+  }
+
   return (
     <div>
-      <PageHeader title="Vocabulary" description={`${words.length} saved words in this workspace. Search, edit and organise them by tag.`}>
+      <PageHeader title="Vocabulary" description={`${total} saved words in this workspace. Search, edit and organise them by tag.`}>
         {typeof chrome !== 'undefined' && chrome.storage?.local && (
           <Button variant="secondary" size="sm" onClick={() => void importFromHistory()}>
             <Download className="size-4" aria-hidden="true" />
@@ -125,7 +151,7 @@ export function VocabularyPage({
             className={cn(inputClass, 'pl-9')}
             placeholder="Search words or translations"
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => handleQueryChange(e.target.value)}
           />
         </div>
         <div className="flex flex-wrap gap-1" role="group" aria-label="Filter by status">
@@ -134,7 +160,7 @@ export function VocabularyPage({
               key={f}
               type="button"
               aria-pressed={filter === f}
-              onClick={() => setFilter(f)}
+              onClick={() => handleFilterChange(f)}
               className={cn(
                 'rounded-md border px-2.5 py-1 text-xs capitalize transition-colors',
                 filter === f ? 'border-primary bg-accent text-foreground' : 'text-muted-foreground hover:text-foreground',
@@ -152,7 +178,7 @@ export function VocabularyPage({
             key={t}
             type="button"
             aria-pressed={tag === t}
-            onClick={() => setTag(tag === t ? null : t)}
+            onClick={() => handleTagChange(tag === t ? null : t)}
             className={cn(
               'rounded-full px-2.5 py-0.5 text-xs transition-colors',
               tag === t ? 'bg-primary text-primary-foreground' : 'bg-secondary text-muted-foreground hover:text-foreground',
@@ -177,7 +203,13 @@ export function VocabularyPage({
             </tr>
           </thead>
           <tbody className="divide-y">
-            {visible.map((w) => {
+            {isLoading ? (
+              <tr>
+                <td colSpan={7} className="px-4 py-10 text-center text-sm text-muted-foreground">
+                  Loading...
+                </td>
+              </tr>
+            ) : visible.map((w) => {
               const editing = editingId === w.id && draft
               return (
                 <tr key={w.id} className="align-middle hover:bg-secondary/50">
@@ -247,7 +279,7 @@ export function VocabularyPage({
                 </tr>
               )
             })}
-            {visible.length === 0 && (
+            {!isLoading && visible.length === 0 && (
               <tr>
                 <td colSpan={7} className="px-4 py-10 text-center text-sm text-muted-foreground">No words match these filters.</td>
               </tr>
@@ -255,6 +287,34 @@ export function VocabularyPage({
           </tbody>
         </table>
       </div>
+
+      {totalPages > 1 && (
+        <div className="mt-4 flex items-center justify-between">
+          <p className="text-sm text-muted-foreground">
+            Page {page + 1} of {totalPages}
+          </p>
+          <div className="flex gap-2">
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={page === 0}
+              onClick={() => setPage((p) => Math.max(0, p - 1))}
+            >
+              <ChevronLeft className="size-4" aria-hidden="true" />
+              Previous
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={page >= totalPages - 1}
+              onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
+            >
+              Next
+              <ChevronRight className="size-4" aria-hidden="true" />
+            </Button>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

@@ -1,5 +1,3 @@
-'use client'
-
 import { useRef, useState } from 'react'
 import { CheckCircle2, RefreshCw, Sparkles, Volume2, XCircle } from 'lucide-react'
 import { Button } from '@/components/ui/button'

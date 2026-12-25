@@ -1,5 +1,3 @@
-'use client'
-
 import { lazy, Suspense, useEffect, useState } from 'react'
 import {
   BookOpen,
@@ -139,7 +137,7 @@ export function AppShell() {
       window.removeEventListener('popstate', handlePopState)
     }
   }, [])
-  const [words, vocabulary, wordsLoading] = useVocabulary()
+  const [words, vocabulary, wordsLoading, wordsError] = useVocabulary()
   const [settings, setSettings, settingsLoading] = useExtensionStorage<UnifiedSettings>(
     SETTINGS_STORAGE_KEY,
     DEFAULT_UNIFIED_SETTINGS,
@@ -152,7 +150,35 @@ export function AppShell() {
   )
   const loading = wordsLoading || settingsLoading || logsLoading || attemptsLoading
   const dir = isRtlLanguage(settings.learningLanguage) ? 'rtl' : 'ltr'
-  const { addWord, updateWord, removeWord, applyReview, undoReview, resetWords, loadDemoWords } = vocabulary
+  const { addWord, updateWord, removeWord, applyReview, undoReview, resetWords, resetAllLearningData, loadDemoWords } = vocabulary
+
+  if (wordsError) {
+    return (
+      <main className="mx-auto max-w-xl p-8">
+        <div
+          role="alert"
+          className="rounded-lg border border-destructive/50 p-6"
+        >
+          <h1 className="text-xl font-semibold">
+            Vocabulary could not be loaded
+          </h1>
+
+          <p className="mt-2 text-sm text-muted-foreground">
+            Your vocabulary database is currently unavailable.
+            Your saved words have not been intentionally deleted.
+          </p>
+
+          <button
+            type="button"
+            className="mt-4 rounded-md bg-primary px-4 py-2 text-primary-foreground"
+            onClick={() => window.location.reload()}
+          >
+            Retry
+          </button>
+        </div>
+      </main>
+    )
+  }
 
   useEffect(() => {
     void loadUnifiedSettings()
@@ -294,6 +320,7 @@ export function AppShell() {
                 reviewLogs={reviewLogs}
                 exerciseAttempts={exerciseAttempts}
                 dailyGoal={settings.dailyGoal}
+                dailyStats={dailyStats}
               />
             )}
             {!loading && page === 'settings' && (
@@ -304,6 +331,7 @@ export function AppShell() {
                   await setSettings(saved)
                 }}
                 onResetVocabulary={resetWords}
+                onResetAllLearningData={resetAllLearningData}
                 onLoadDemoVocabulary={loadDemoWords}
               />
             )}

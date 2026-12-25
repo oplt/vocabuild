@@ -1,3 +1,4 @@
+import type { DailyReviewStats } from '@/lib/review-history'
 import type { ExerciseAttemptEntry, FSRSReviewLogEntry } from '@/lib/fsrs'
 import { computeAnalytics, DEFAULT_DAILY_GOAL } from '@/lib/stats'
 import type { Word } from '@/lib/vocab-data'
@@ -9,13 +10,15 @@ export function AnalyticsPage({
   reviewLogs = [],
   exerciseAttempts = [],
   dailyGoal = DEFAULT_DAILY_GOAL,
+  dailyStats = [],
 }: {
   words: Word[]
   reviewLogs?: FSRSReviewLogEntry[]
   exerciseAttempts?: ExerciseAttemptEntry[]
   dailyGoal?: number
+  dailyStats?: DailyReviewStats[]
 }) {
-  const analytics = computeAnalytics(words, reviewLogs, exerciseAttempts, dailyGoal)
+  const analytics = computeAnalytics(words, reviewLogs, exerciseAttempts, dailyGoal, new Date(), dailyStats)
   const { learning, dueForecast, peakDay, peakDueCount, retention30d, retentionByInterval, exerciseAccuracyOverall, exerciseAccuracyByType, weakVocabulary, efficiency } =
     analytics
 

@@ -1,6 +1,4 @@
-'use client'
-
-import {useCallback, useEffect} from 'react'
+import {useCallback, useEffect, useRef} from 'react'
 import useSWR from 'swr'
 import {extensionStorage} from '@/lib/extension-storage'
 import type {FSRSReviewLogEntry} from '@/lib/fsrs'
@@ -12,13 +10,24 @@ import {
 } from '@/lib/vocab-data'
 import {
     addWord as addStoredWord,
+    addWords as addStoredWords,
     applyReview as applyStoredReview,
     clearVocabulary,
+    isLocalVocabularyRevision,
     listWords,
     removeWord as removeStoredWord,
+    resetAllLearningData as resetStoredLearningData,
     undoReview as undoStoredReview,
     updateWord as updateStoredWord,
 } from '@/lib/vocab-storage'
+
+/** Replaces a word in place, or prepends it as the newest entry. */
+function upsertWord(previous: Word[], saved: Word): Word[] {
+    const exists = previous.some((item) => item.id === saved.id)
+    return exists
+        ? previous.map((item) => (item.id === saved.id ? saved : item))
+        : [saved, ...previous]
+}
 
 export function useVocabulary() {
     const {data, error, isLoading, mutate} = useSWR<Word[]>(
@@ -30,13 +39,35 @@ export function useVocabulary() {
         },
     )
 
+    // A targeted update can only merge into an existing list.
+    const hasDataRef = useRef(false)
+    useEffect(() => {
+        if (data !== undefined) hasDataRef.current = true
+    }, [data])
+
     useEffect(
         () =>
-            extensionStorage.subscribe((changedKey) => {
-                if (changedKey === VOCAB_REVISION_KEY) {
-                    void mutate()
-                }
+            extensionStorage.subscribe((changedKey, value) => {
+                if (changedKey !== VOCAB_REVISION_KEY) return
+                // Writes from this context already updated the cache, so only
+                // other contexts need a full revalidation.
+                if (isLocalVocabularyRevision(value)) return
+                void mutate()
             }),
+        [mutate],
+    )
+
+    const updateCache = useCallback(
+        async (updater: (previous: Word[]) => Word[]) => {
+            if (!hasDataRef.current) {
+                await mutate()
+                return
+            }
+            await mutate(
+                (previous) => updater(previous ?? EMPTY_WORDS),
+                {revalidate: false},
+            )
+        },
         [mutate],
     )
 
@@ -44,7 +75,7 @@ export function useVocabulary() {
         async (word: Word) => {
             try {
                 const saved = await addStoredWord(word)
-                await mutate()
+                await updateCache((previous) => upsertWord(previous, saved))
                 return saved
             } catch (error) {
                 console.error(
@@ -54,14 +85,18 @@ export function useVocabulary() {
                 throw error
             }
         },
-        [mutate],
+        [updateCache],
     )
 
     const updateWord = useCallback(
         async (word: Word) => {
             try {
                 const saved = await updateStoredWord(word)
-                await mutate()
+                if (saved) {
+                    await updateCache((previous) =>
+                        upsertWord(previous, saved),
+                    )
+                }
                 return saved
             } catch (error) {
                 console.error(
@@ -71,7 +106,7 @@ export function useVocabulary() {
                 throw error
             }
         },
-        [mutate],
+        [updateCache],
     )
 
     const applyReview = useCallback(
@@ -82,7 +117,11 @@ export function useVocabulary() {
         }) => {
             try {
                 const saved = await applyStoredReview(update)
-                await mutate()
+                if (saved) {
+                    await updateCache((previous) =>
+                        upsertWord(previous, saved),
+                    )
+                }
                 return saved
             } catch (error) {
                 console.error(
@@ -92,14 +131,18 @@ export function useVocabulary() {
                 throw error
             }
         },
-        [mutate],
+        [updateCache],
     )
 
     const undoReview = useCallback(
         async (reviewId: string) => {
             try {
                 const restored = await undoStoredReview(reviewId)
-                await mutate()
+                if (restored) {
+                    await updateCache((previous) =>
+                        upsertWord(previous, restored),
+                    )
+                }
                 return restored
             } catch (error) {
                 console.error(
@@ -109,14 +152,16 @@ export function useVocabulary() {
                 throw error
             }
         },
-        [mutate],
+        [updateCache],
     )
 
     const removeWord = useCallback(
         async (id: string) => {
             try {
                 await removeStoredWord(id)
-                await mutate()
+                await updateCache((previous) =>
+                    previous.filter((item) => item.id !== id),
+                )
             } catch (error) {
                 console.error(
                     '[Vocabuild] Could not remove vocabulary word.',
@@ -125,13 +170,13 @@ export function useVocabulary() {
                 throw error
             }
         },
-        [mutate],
+        [updateCache],
     )
 
     const resetWords = useCallback(async () => {
         try {
             await clearVocabulary()
-            await mutate()
+            await updateCache(() => EMPTY_WORDS)
         } catch (error) {
             console.error(
                 '[Vocabuild] Could not clear vocabulary.',
@@ -139,23 +184,35 @@ export function useVocabulary() {
             )
             throw error
         }
-    }, [mutate])
+    }, [updateCache])
+
+    const resetAllLearningData = useCallback(async () => {
+        try {
+            await resetStoredLearningData()
+            await updateCache(() => EMPTY_WORDS)
+        } catch (error) {
+            console.error(
+                '[Vocabuild] Could not reset learning data.',
+                error,
+            )
+            throw error
+        }
+    }, [updateCache])
 
     const loadDemoWords = useCallback(async () => {
         try {
-            for (const word of demoWords) {
-                await addStoredWord(word);
-            }
-
-            await mutate();
+            const savedWords = await addStoredWords(demoWords)
+            await updateCache((previous) =>
+                savedWords.reduce(upsertWord, previous),
+            )
         } catch (error) {
             console.error(
                 '[Vocabuild] Could not load demo vocabulary.',
                 error,
-            );
-            throw error;
+            )
+            throw error
         }
-    }, [mutate]);
+    }, [updateCache])
 
     return [
         data ?? EMPTY_WORDS,
@@ -166,6 +223,7 @@ export function useVocabulary() {
             applyReview,
             undoReview,
             resetWords,
+            resetAllLearningData,
             loadDemoWords,
         },
         isLoading,
