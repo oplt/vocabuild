@@ -1,6 +1,7 @@
-import { isLookupResult, lookupWord } from '../lib/api';
+import { isLookupResult } from '../lib/api';
 import { aiMetrics } from '../lib/ai-metrics';
 import {
+  lookupDirect,
   lookupMoreExamplesDirect,
   testGroqConnection,
 } from '../lib/direct';
@@ -195,7 +196,7 @@ async function handleLookup(message: Record<string, unknown>): Promise<LookupRes
       prepared.exampleCount,
     );
     const orchestrated = await orchestrateLookup(identity, prepared.providerPayload, {
-      generate: (payload) => lookupWord(prepared.unified.apiBaseUrl, payload),
+      generate: lookupDirect,
       recordHistory,
       provider: prepared.config.provider,
       model: prepared.config.model,
@@ -226,10 +227,7 @@ async function handleMoreExamples(message: Record<string, unknown>): Promise<Loo
     const base = suppliedBase ?? (await moreExamplesBaseFlight(baseKey, async () => {
       const cached = await readLookupCache(baseKey);
       if (cached) return cached.data;
-      const core = await lookupWord(prepared.unified.apiBaseUrl, {
-        ...prepared.providerPayload,
-        exampleCount: 2,
-      });
+      const core = await lookupDirect({ ...prepared.providerPayload, exampleCount: 2 });
       if (!core.ok) throw new OrchestratorError(core.error.code, core.error.message);
       await writeLookupCache(baseKey, core.data, prepared.targetLang);
       return core.data;

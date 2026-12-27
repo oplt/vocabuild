@@ -285,7 +285,7 @@ async function readJson(response: Response): Promise<ApiResult<unknown>> {
   }
 }
 
-/** POST /lookup — the only network call made by the background worker. */
+/** Optional FastAPI lookup client; extension lookups use direct.ts. */
 export async function lookupWord(
   apiBaseUrl: string,
   payload: LookupRequestPayload,
@@ -333,7 +333,7 @@ export async function lookupWord(
   return { ok: true, data: payloadJson };
 }
 
-/** GET /health — used by the popup's "Test connection" button. */
+/** Optional FastAPI health check. */
 export async function checkHealth(apiBaseUrl: string): Promise<TestConnectionResponse> {
   const baseUrl = normalizeBaseUrl(apiBaseUrl.trim() || DEFAULT_BASE_URL);
   if (!baseUrl) return {ok: false, error: {code: 'invalid_request', message: 'Invalid backend URL. Check settings.'}};

@@ -52,51 +52,6 @@ const runPayload = {
   ],
 };
 
-function backendResult(
-  source: typeof fortuinlijkePayload | typeof runPayload,
-  word: string,
-): Record<string, unknown> {
-  const { lexical, entry } = source;
-  return {
-    word,
-    lemma: lexical.lemma,
-    language: source.source_language,
-    meanings: [{
-      part_of_speech: lexical.part_of_speech,
-      definition: lexical.definition,
-      source: 'AI',
-    }],
-    examples: source.examples.map((example) => ({
-      sentence: example.sentence,
-      translation: example.translation,
-    })),
-    sense_summary: lexical.definition,
-    senseNote: source.sense_note,
-    lexical: {
-      lemma: lexical.lemma,
-      unit: lexical.unit,
-      unitKind: lexical.unit_kind,
-      partOfSpeech: lexical.part_of_speech,
-      definition: lexical.definition,
-      equivalents: lexical.equivalents,
-      candidateId: lexical.candidate_id,
-      provenance: 'ai-generated',
-    },
-    entry: {
-      part_of_speech: lexical.part_of_speech,
-      cefr: entry.cefr,
-      mood: entry.mood,
-      transitivity: entry.transitivity,
-      register: entry.register,
-      definition: lexical.definition,
-      equivalents: lexical.equivalents,
-      conjugation: entry.conjugation,
-      collocations: entry.collocations,
-      synonyms: entry.synonyms,
-    },
-  };
-}
-
 const reviewLog = {
   id: 'e2e-review-keep', wordId: 'review-keep', term: 'keep', rating: 'good', state: 1,
   due: '2027-01-01T00:00:00.000Z', stability: 1, difficulty: 1, scheduledDays: 1,
@@ -144,28 +99,6 @@ async function seedSettings(worker: Worker, sendContext: boolean): Promise<void>
 }
 
 async function mockProvider(context: BrowserContext, calls: unknown[]): Promise<void> {
-  // Normal lookups now cross the FastAPI boundary. Return the same normalized
-  // result that the backend would produce, and capture the backend request.
-  await context.route(/^http:\/\/localhost:8000\/lookup/, async (route) => {
-    const payload = route.request().postDataJSON() as {
-      word: string;
-      sentence?: string;
-      context?: string;
-      target_lang?: string;
-      example_count?: 2 | 5;
-    };
-    calls.push(payload);
-    const source = payload.word === 'run' ? runPayload : fortuinlijkePayload;
-    const result = backendResult(source, payload.word);
-    if (payload.example_count === 2) {
-      (result.examples as unknown[]).splice(2);
-    }
-    await route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      body: JSON.stringify(result),
-    });
-  });
   // Only external HTTPS traffic is intercepted. Localhost pages and
   // chrome-extension:// module imports must remain untouched.
   await context.route(/^https:\/\//, async (route) => {
@@ -279,8 +212,8 @@ async function cacheKeyForPrompt(call: unknown, promptVersion: string): Promise<
   });
   const user = providerUser(call);
   const normalize = (value: unknown) => String(value ?? '').normalize('NFC').trim();
-  // Mirror the service worker's full, context-sharing cache identity while
-  // using the backend request captured at the HTTP boundary.
+  // Mirror the service worker's full, context-sharing cache identity using
+  // the direct provider request captured at the HTTP boundary.
   const serialized = JSON.stringify([
     versions.contractVersion,
     promptVersion,
@@ -295,7 +228,7 @@ async function cacheKeyForPrompt(call: unknown, promptVersion: string): Promise<
     normalize(user.word),
     normalize(user.sentence),
     normalize(user.context),
-    user.target_lang,
+    user.target_language_code,
   ]);
   return `lookup:v3:${createHash('sha256').update(serialized).digest('hex')}`;
 }
