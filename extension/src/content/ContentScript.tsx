@@ -77,7 +77,7 @@ function ContentScript({
   const measure = useCallback(() => {
     const card = cardRef.current;
     if (!card) return;
-    // Use the unclipped height, so a card that grows can still flip above.
+    // Use the unclipped height so the card can recalculate its position and height.
     const body = card.querySelector('[data-scroll]');
     const hiddenHeight = body ? body.scrollHeight - body.clientHeight : 0;
     const next = computeCardLayout(

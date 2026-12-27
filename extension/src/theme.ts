@@ -38,7 +38,7 @@ const DESIGN_TOKENS = {
     canvas: '#0F172A',
     surface: '#1E293B',
     surfaceSubtle: '#334155',
-    text: '#F8FAFC',
+    text: '#FFF7EA',
     textSecondary: '#94A3B8',
     border: 'rgba(248, 250, 252, 0.14)',
     inputBg: 'rgba(248, 250, 252, 0.06)',

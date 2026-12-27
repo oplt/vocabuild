@@ -6,6 +6,7 @@ import {
   Card,
   Collapse,
   IconButton,
+  Tooltip,
   Typography,
   useMediaQuery,
 } from "@mui/material";
@@ -17,6 +18,7 @@ import {
   Check,
   ChevronDown,
   Copy,
+  Info,
   Pin,
   PinOff,
   Sparkles,
@@ -80,6 +82,9 @@ function LanguagePair({ from, to }: { from: string; to: string }) {
     </Typography>
   );
 }
+
+const CONTENT_DISCLAIMER =
+  "Examples and explanations are AI-generated and may contain mistakes. Dictionary definitions are quoted from their source.";
 
 const iconButtonSx = {
   flexShrink: 0,
@@ -156,7 +161,7 @@ export function WordCardFrame({
         display: "flex",
         flexDirection: "column",
         overflow: "hidden",
-        borderRadius: "14px",
+        borderRadius: "10px",
         border: "1px solid",
         borderColor: "divider",
         bgcolor: "background.paper",
@@ -182,6 +187,21 @@ export function WordCardFrame({
           <Box sx={{ flex: 1, minWidth: 0 }}>
             <LanguagePair from={lang} to={targetLang} />
           </Box>
+
+          <Tooltip
+            title={CONTENT_DISCLAIMER}
+            arrow
+            PopperProps={{ disablePortal: true }}
+          >
+            <IconButton
+              type="button"
+              size="small"
+              aria-label="Content disclaimer"
+              sx={{ ...iconButtonSx, color: "text.secondary" }}
+            >
+              <Info size={18} strokeWidth={2} aria-hidden="true" />
+            </IconButton>
+          </Tooltip>
 
           {onTogglePin ? (
             <IconButton
@@ -232,9 +252,9 @@ export function WordCardFrame({
               component="h2"
               lang={lang}
               sx={{
-                fontSize: "1.75rem",
+                fontSize: "1.2rem",
                 fontWeight: 700,
-                lineHeight: 1.15,
+                lineHeight: 1,
                 letterSpacing: "-0.01em",
                 overflowWrap: "anywhere",
               }}
@@ -424,13 +444,6 @@ const sectionLabelSx = {
   lineHeight: 1.5,
 } as const;
 
-const sectionHeaderSx = {
-  display: "flex",
-  alignItems: "center",
-  justifyContent: "space-between",
-  gap: 1,
-} as const;
-
 type Provenance = "ai" | "dictionary";
 
 /**
@@ -582,8 +595,8 @@ function CopyButton({ text }: { text: string }) {
 }
 
 /**
- * Example sentence followed by its translation. Listen and copy sit at the end
- * of the translation line instead of leading the sentence.
+ * Example sentence followed by its translation. Listen and copy sit at the
+ * right end of the source sentence row.
  */
 function ExampleSentences({
   examples,
@@ -631,36 +644,26 @@ function ExampleSentences({
                 {tense}
               </Typography>
             ) : null}
-            <Typography
-              variant="body1"
-              component="p"
-              lang={language}
-              sx={{ fontSize: 15, lineHeight: 1.6, overflowWrap: "anywhere" }}
-            >
-              <HighlightedSentence sentence={sentence} term={word} />
-            </Typography>
             <Box
               sx={{
                 display: "flex",
                 alignItems: "center",
                 gap: 0.25,
-                mt: 0.25,
               }}
             >
               <Typography
-                variant="body2"
+                variant="body1"
                 component="p"
-                lang={translationLanguage}
+                lang={language}
                 sx={{
                   flex: 1,
                   minWidth: 0,
-                  color: "text.primary",
-                  fontSize: 13,
+                  fontSize: 15,
                   lineHeight: 1.6,
                   overflowWrap: "anywhere",
                 }}
               >
-                {translation}
+                <HighlightedSentence sentence={sentence} term={word} />
               </Typography>
               <SpeakButton
                 text={sentence}
@@ -670,6 +673,20 @@ function ExampleSentences({
               />
               <CopyButton text={sentence} />
             </Box>
+            <Typography
+              variant="body2"
+              component="p"
+              lang={translationLanguage}
+              sx={{
+                mt: 0.25,
+                color: "text.primary",
+                fontSize: 13,
+                lineHeight: 1.6,
+                overflowWrap: "anywhere",
+              }}
+            >
+              {translation}
+            </Typography>
           </Box>
         );
       })}
@@ -833,7 +850,9 @@ export function WordCard({
   ).join(" · ");
 
   const primaryPartOfSpeech =
-    data.lexical?.partOfSpeech || groups[0]?.partOfSpeech;
+    data.lexical?.partOfSpeech ||
+    data.entry?.part_of_speech ||
+    groups[0]?.partOfSpeech;
   const verbForms =
     normalizePartOfSpeech(primaryPartOfSpeech) === "verb"
       ? (data.entry?.verb_forms ?? [])
@@ -843,7 +862,7 @@ export function WordCard({
     data.lexical?.lemma &&
     data.lexical.lemma.normalize("NFC").toLocaleLowerCase() !==
       data.word.normalize("NFC").toLocaleLowerCase()
-      ? `base form: ${data.lexical.lemma}`
+      ? `${data.lexical.lemma}`
       : undefined,
     cefrLevel?.toUpperCase(),
     pronunciation ? `/${pronunciation.replace(/^\/|\/$/g, "")}/` : undefined,
@@ -855,9 +874,10 @@ export function WordCard({
     ? getLexicalGloss(data)
     : contextTranslation?.trim() || getLexicalGloss(data);
   const dictionaryGloss = groups[0]?.definitions[0] ?? "";
-  const gloss = contextGloss || dictionaryGloss;
-  const glossProvenance: Provenance =
-    !contextGloss || data.lexical?.provenance === "dictionary-grounded"
+  const gloss = dictionaryGloss || contextGloss;
+  const glossProvenance: Provenance = dictionaryGloss
+    ? "dictionary"
+    : !contextGloss || data.lexical?.provenance === "dictionary-grounded"
       ? "dictionary"
       : "ai";
   const entryDefinition = data.entry?.definition?.trim() ?? "";
@@ -900,7 +920,7 @@ export function WordCard({
         color: "text.primary",
       }}
     >
-      Grammar & dictionary details
+      More details
     </Button>
   );
 
@@ -931,24 +951,30 @@ export function WordCard({
     >
       <Box component="section" aria-label="Meaning in context">
         {gloss ? (
-          <Typography
-            variant="h6"
-            component="p"
-            lang={targetLang}
+          <Box
             sx={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 1,
               mt: 0.25,
-              fontSize: "1.3rem",
-              fontWeight: 700,
-              lineHeight: 1.35,
-              overflowWrap: "anywhere",
             }}
           >
-            {gloss}
-          </Typography>
-        ) : null}
-
-        {gloss ? (
-          <Box sx={{ mt: 0.5 }}>
+            <Typography
+              variant="h6"
+              component="p"
+              lang={targetLang}
+              sx={{
+                flex: 1,
+                minWidth: 0,
+                fontSize: "1rem",
+                fontWeight: 200,
+                lineHeight: 1.35,
+                overflowWrap: "anywhere",
+              }}
+            >
+              {gloss}
+            </Typography>
             <SourceTag
               kind={glossProvenance}
               label={
@@ -1003,7 +1029,7 @@ export function WordCard({
               m: 0,
               mt: 0.75,
               lineHeight: 1.6,
-              fontSize: "1.05rem",
+              fontSize: "1rem",
               color: "text.primary",
               overflowWrap: "anywhere",
             }}
@@ -1065,13 +1091,7 @@ export function WordCard({
           <Box sx={{ mt: 1, display: "flex", flexDirection: "column", gap: 2 }}>
             {data.senseNote?.trim() || explanation || verbForms.length > 0 ? (
               <Box component="section" aria-label="Grammar and usage">
-                <Typography
-                  component="h3"
-                  variant="subtitle2"
-                  sx={{ mb: 0.75 }}
-                >
-                  Grammar & usage
-                </Typography>
+
                 {data.senseNote?.trim() ? (
                   <Typography variant="body2" sx={{ lineHeight: 1.6 }}>
                     {data.senseNote}
@@ -1093,67 +1113,8 @@ export function WordCard({
               </Box>
             ) : null}
 
-            {groups.length > 0 ? (
-              <Box component="section" aria-label="Dictionary meanings">
-                <Box sx={{ ...sectionHeaderSx, mb: 0.75 }}>
-                  <Typography
-                    variant="subtitle2"
-                    component="h3"
-                    sx={{ lineHeight: 1.4 }}
-                  >
-                    Dictionary definitions
-                  </Typography>
-                  <SourceTag
-                    kind="dictionary"
-                    label={sources || "Dictionary"}
-                  />
-                </Box>
 
-                <Box sx={{ display: "flex", flexDirection: "column", gap: 1 }}>
-                  {groups.map((group) => (
-                    <Box key={group.key}>
-                      <Typography
-                        variant="caption"
-                        component="p"
-                        sx={{
-                          mb: 0.35,
-                          color: "text.secondary",
-                          lineHeight: 1.4,
-                          textTransform: "lowercase",
-                        }}
-                      >
-                        {group.partOfSpeech}
-                        {group.definitionLanguage
-                          ? ` · ${group.definitionLanguage === "en" ? "English definition" : `${group.definitionLanguage.toUpperCase()} definition`}`
-                          : ""}
-                      </Typography>
-                      <Box
-                        component="ol"
-                        sx={{
-                          m: 0,
-                          pl: 2.25,
-                          display: "flex",
-                          flexDirection: "column",
-                          gap: 0.5,
-                          "& li::marker": { color: "text.secondary" },
-                        }}
-                      >
-                        {group.definitions.map((definition, index) => (
-                          <Typography
-                            component="li"
-                            variant="body2"
-                            key={`${group.key}-${index}`}
-                            sx={{ lineHeight: 1.55, overflowWrap: "anywhere" }}
-                          >
-                            {definition}
-                          </Typography>
-                        ))}
-                      </Box>
-                    </Box>
-                  ))}
-                </Box>
-              </Box>
-            ) : null}
+
 
             {hasMoreExamples ? (
               <Box component="section" aria-label="More examples">
@@ -1211,16 +1172,6 @@ export function WordCard({
                 Nothing more to explore for this word yet.
               </Typography>
             ) : null}
-
-            <Typography
-              variant="caption"
-              component="p"
-              color="text.secondary"
-              sx={{ lineHeight: 1.5 }}
-            >
-              Examples and explanations are AI-generated and may contain
-              mistakes. Dictionary definitions are quoted from their source.
-            </Typography>
 
             <Box
               component="section"

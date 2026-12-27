@@ -19,9 +19,9 @@ function clamp(value: number, min: number, max: number): number {
 }
 
 /**
- * Places the card just below the selected word, flips it above when there is
- * not enough room, and otherwise uses the roomier side (or the whole viewport
- * on very short screens). All values are viewport coordinates for `position:
+ * Places the card beside the selected word, choosing the side with enough
+ * room and using the full viewport height. Narrow viewports retain the
+ * vertical fallback. All values are viewport coordinates for `position:
  * fixed`.
  */
 export function computeCardLayout(
@@ -36,7 +36,7 @@ export function computeCardLayout(
   const marginY = Math.min(CARD_MARGIN, Math.max(0, vh * 0.04));
 
   const width = Math.max(0, Math.min(CARD_MAX_WIDTH, vw - marginX * 2));
-  const left = clamp(
+  const defaultLeft = clamp(
     anchor.left,
     marginX,
     Math.max(marginX, vw - marginX - width),
@@ -50,7 +50,13 @@ export function computeCardLayout(
     anchor.left >= vw;
 
   if (hidden) {
-    return { left, top: marginY, width, maxHeight: fullMaxHeight, hidden: true };
+    return {
+      left: defaultLeft,
+      top: marginY,
+      width,
+      maxHeight: fullMaxHeight,
+      hidden: true,
+    };
   }
 
   const measuredHeight =
@@ -59,6 +65,39 @@ export function computeCardLayout(
       : Math.min(ESTIMATED_CARD_HEIGHT, fullMaxHeight);
 
   const gap = CARD_ANCHOR_GAP;
+  const availableRight = Math.max(0, vw - marginX - anchor.right - gap);
+  const availableLeft = Math.max(0, anchor.left - gap - marginX);
+  const placeRight = availableRight >= availableLeft;
+  const sideSpace = placeRight ? availableRight : availableLeft;
+  const horizontalWidth = Math.min(width, sideSpace);
+
+  if (horizontalWidth >= MIN_PARTIAL_SIDE_SPACE) {
+    const left = clamp(
+      placeRight
+        ? anchor.right + gap
+        : anchor.left - gap - horizontalWidth,
+      marginX,
+      Math.max(marginX, vw - marginX - horizontalWidth),
+    );
+    const top = clamp(
+      anchor.top + (anchor.height - measuredHeight) / 2,
+      marginY,
+      Math.max(
+        marginY,
+        vh - marginY - Math.min(measuredHeight, fullMaxHeight),
+      ),
+    );
+
+    return {
+      left,
+      top,
+      width: horizontalWidth,
+      maxHeight: fullMaxHeight,
+      hidden: false,
+    };
+  }
+
+  // Fallback for viewports where the card cannot fit beside the word.
   const belowTop = anchor.bottom + gap;
   const availableBelow = Math.max(0, vh - marginY - belowTop);
   const availableAbove = Math.max(0, anchor.top - gap - marginY);
@@ -67,25 +106,21 @@ export function computeCardLayout(
   let maxHeight: number;
 
   if (measuredHeight <= availableBelow) {
-    // Enough room below the selection.
     top = belowTop;
     maxHeight = availableBelow;
   } else if (measuredHeight <= availableAbove) {
-    // Flip above when the full card fits there.
     top = anchor.top - gap - measuredHeight;
     maxHeight = availableAbove;
   } else if (
     availableBelow >= MIN_PARTIAL_SIDE_SPACE &&
     availableBelow >= availableAbove
   ) {
-    // Long card: scroll on the roomier side without covering the selection.
     top = belowTop;
     maxHeight = availableBelow;
   } else if (availableAbove >= MIN_PARTIAL_SIDE_SPACE) {
     top = marginY;
     maxHeight = availableAbove;
   } else {
-    // Very short viewport: use all available height and scroll.
     top = marginY;
     maxHeight = fullMaxHeight;
   }
@@ -97,7 +132,7 @@ export function computeCardLayout(
     Math.max(marginY, vh - marginY - Math.min(measuredHeight, maxHeight)),
   );
 
-  return { left, top, width, maxHeight, hidden: false };
+  return { left: defaultLeft, top, width, maxHeight, hidden: false };
 }
 
 export function sameLayout(a: CardLayout, b: CardLayout): boolean {
