@@ -1,4 +1,4 @@
-import {useEffect, useState, type ReactNode} from 'react';
+import {useEffect, useRef, useState, type ChangeEvent, type ReactNode} from 'react';
 import {
     Alert,
     Box,
@@ -16,12 +16,16 @@ import {
     BookOpen,
     ChevronDown,
     ChevronRight,
+    Download,
     History,
     LineChart,
     Settings,
+    Upload,
 } from 'lucide-react';
 
+import {downloadLocalBackup} from '../lib/backup';
 import {TARGET_LANG_OPTIONS, isTargetLang, loadSettings, saveSettings} from '../lib/settings';
+import {createLocalBackup, mergeLocalBackups} from '../lib/vocab-storage';
 import type {OpenHistoryDrawerResponse, TargetLang, TestConnectionResponse} from '../lib/types';
 import {isRtlLanguage} from '../theme';
 
@@ -67,6 +71,10 @@ export function Popup() {
     const [busy, setBusy] = useState(true);
     const [result, setResult] = useState<TestConnectionResponse | null>(null);
     const [stats, setStats] = useState<PopupStats | null>(null);
+    const [backupState, setBackupState] = useState<'idle' | 'working' | 'done' | 'error'>('idle');
+    const [uploadState, setUploadState] = useState<'idle' | 'working' | 'done' | 'error'>('idle');
+    const [uploadMessage, setUploadMessage] = useState('');
+    const fileInputRef = useRef<HTMLInputElement>(null);
 
     useEffect(() => {
         let cancelled = false;
@@ -147,6 +155,53 @@ export function Popup() {
             });
         } catch {
             showError('Could not open lookup history. Try again.');
+        }
+    };
+
+    const handleBackup = async () => {
+        setBackupState('working');
+        try {
+            const backup = await createLocalBackup();
+            downloadLocalBackup(backup);
+            setBackupState('done');
+        } catch {
+            setBackupState('error');
+        }
+    };
+
+    const handleUpload = async (event: ChangeEvent<HTMLInputElement>) => {
+        const files = Array.from(event.target.files ?? []);
+        event.target.value = '';
+        if (files.length === 0) return;
+
+        setUploadState('working');
+        setUploadMessage('');
+        try {
+            const backups = await Promise.all(files.map(async (file) => {
+                let text: string;
+                try {
+                    text = await file.text();
+                } catch {
+                    throw new Error(`Could not read ${file.name}.`);
+                }
+                try {
+                    return JSON.parse(text) as unknown;
+                } catch {
+                    throw new Error(`Could not read ${file.name} as JSON.`);
+                }
+            }));
+            await mergeLocalBackups(backups);
+            const refreshedStats = await loadStats();
+            if (refreshedStats) setStats(refreshedStats);
+            setUploadState('done');
+            setUploadMessage(`Merged ${files.length} backup file${files.length === 1 ? '' : 's'}.`);
+        } catch (error) {
+            setUploadState('error');
+            setUploadMessage(
+                error instanceof Error && error.message
+                    ? error.message
+                    : 'Could not upload backup. Try again.',
+            );
         }
     };
 
@@ -283,6 +338,52 @@ export function Popup() {
                         onClick={() => openPage(PAGES.dashboard)}/>
                 <NavRow icon={<History size={15}/>} label="Recent lookups" onClick={() => void openHistory()}/>
             </Box>
+
+            <Button
+                variant="outlined"
+                size="small"
+                startIcon={<Download size={16}/>}
+                disabled={backupState === 'working'}
+                onClick={() => void handleBackup()}
+                sx={{py: 1}}
+            >
+                {backupState === 'working' ? 'Creating backup…' : 'Download backup'}
+            </Button>
+            {backupState === 'done' && (
+                <Alert severity="success">Backup download started.</Alert>
+            )}
+            {backupState === 'error' && (
+                <Alert severity="error">Could not create backup. Try again.</Alert>
+            )}
+
+            <Button
+                variant="outlined"
+                size="small"
+                startIcon={<Upload size={16}/>}
+                disabled={backupState === 'working' || uploadState === 'working'}
+                onClick={() => fileInputRef.current?.click()}
+                sx={{py: 1}}
+            >
+                {uploadState === 'working' ? 'Uploading…' : 'Upload backup'}
+            </Button>
+            <input
+                ref={fileInputRef}
+                type="file"
+                accept=".json,application/json"
+                multiple
+                aria-label="Backup files"
+                disabled={backupState === 'working' || uploadState === 'working'}
+                onChange={(event) => void handleUpload(event)}
+                style={{display: 'none'}}
+            />
+            {uploadState === 'done' && (
+                <Alert severity="success">{uploadMessage}</Alert>
+            )}
+            {uploadState === 'error' && (
+                <Alert severity="error">
+                    {uploadMessage || 'Could not upload backup. Try again.'}
+                </Alert>
+            )}
 
             <Divider/>
 

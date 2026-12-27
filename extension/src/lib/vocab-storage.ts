@@ -2,6 +2,12 @@ import type {Table} from 'dexie';
 
 import {extensionStorage} from './extension-storage';
 import {
+    LOCAL_BACKUP_FORMAT,
+    LOCAL_BACKUP_VERSION,
+    mergeBackupData,
+    type LocalBackup,
+} from './backup-merge';
+import {
     buildWordIdentityKey,
     EXERCISE_ATTEMPTS_STORAGE_KEY,
     isWordDue,
@@ -15,9 +21,14 @@ import {
     getLocalDatabase,
     removeDailyReview,
     toReviewRow,
+    type DailyReviewStats,
+    type HistoryRow,
+    type MetaEntry,
     type ReviewRow,
+    type SenseRow,
     type WordRow,
 } from './local-database';
+import {HISTORY_REVISION_KEY} from './history';
 import {BACKFILL_MARKER, ensureReviewHistoryReady} from './review-history';
 import { canonicalCardIdentity } from './word-identity';
 import {
@@ -26,6 +37,7 @@ import {
     type WordStatus,
 } from './vocab-data';
 import { VOCAB_REVISION_KEY } from './revision';
+import {TARGET_LANGS} from './types';
 import {streamStringKeyChunks} from './streaming';
 import {
     compareDueWords,
@@ -51,6 +63,9 @@ const PART_OF_SPEECH: ReadonlySet<string> = new Set([
 const WORD_STATUSES: ReadonlySet<string> = new Set(['new', 'learning', 'mastered']);
 
 export type StoredWord = WordRow;
+
+export {LOCAL_BACKUP_FORMAT, LOCAL_BACKUP_VERSION};
+export type {LocalBackup};
 
 let migrationPromise: Promise<void> | null = null;
 
@@ -476,6 +491,17 @@ async function notifyVocabularyChange(): Promise<void> {
     }
 }
 
+async function notifyHistoryChange(): Promise<void> {
+    try {
+        await extensionStorage.set(
+            HISTORY_REVISION_KEY,
+            `${Date.now()}:${Math.random().toString(36).slice(2, 10)}`,
+        );
+    } catch (error) {
+        console.warn('[Vocabuild] Could not publish history revision.', error);
+    }
+}
+
 async function migrateLegacyWords(): Promise<void> {
     const db = getDatabase();
     const legacyRaw = await extensionStorage.get<unknown>(LEGACY_WORDS_KEY, null);
@@ -548,6 +574,249 @@ function ensureMigrated(): Promise<void> {
         });
     }
     return migrationPromise;
+}
+
+export async function createLocalBackup(): Promise<LocalBackup> {
+    await ensureMigrated();
+    await ensureReviewHistoryReady();
+
+    const db = getDatabase();
+    const data: LocalBackup['data'] = await db.transaction(
+        'r',
+        [db.words, db.reviews, db.daily, db.history, db.senses, db.meta],
+        async () => {
+            const [words, reviews, daily, history, senses, meta] = await Promise.all([
+                db.words.toArray(),
+                db.reviews.toArray(),
+                db.daily.toArray(),
+                db.history.toArray(),
+                db.senses.toArray(),
+                db.meta.toArray(),
+            ]);
+            return {words, reviews, daily, history, senses, meta};
+        },
+    );
+
+    return {
+        format: LOCAL_BACKUP_FORMAT,
+        version: LOCAL_BACKUP_VERSION,
+        createdAt: new Date().toISOString(),
+        data,
+    };
+}
+
+const BACKUP_RATING_FIELDS = ['again', 'hard', 'good', 'easy'] as const;
+const BACKUP_DAILY_FIELDS = ['reviews', ...BACKUP_RATING_FIELDS] as const;
+
+function invalidBackup(): never {
+    throw new Error('Invalid backup file.');
+}
+
+function assertUniqueBackupValues(values: readonly string[], label: string): void {
+    if (new Set(values).size !== values.length) {
+        throw new Error(`Invalid backup file: duplicate ${label}.`);
+    }
+}
+
+function backupArray(data: Record<string, unknown>, key: string): unknown[] {
+    const value = data[key];
+    return Array.isArray(value) ? value : invalidBackup();
+}
+
+function parseBackupWord(value: unknown): WordRow {
+    if (!isRecord(value)) return invalidBackup();
+    const publicWord = parseWordPayload(value);
+    const identityKey = readRequiredString(value.identityKey, 500);
+    const createdAt = readFiniteNumber(value.createdAt);
+    const updatedAt = readFiniteNumber(value.updatedAt);
+    const dueAtMs = readFiniteNumber(value.dueAtMs);
+    const dueFlag = value.dueFlag;
+    if (
+        !publicWord ||
+        !identityKey ||
+        createdAt === null ||
+        updatedAt === null ||
+        dueAtMs === null ||
+        (dueFlag !== 0 && dueFlag !== 1)
+    ) {
+        return invalidBackup();
+    }
+    return {
+        ...value,
+        ...publicWord,
+        identityKey,
+        createdAt,
+        updatedAt,
+        dueAtMs,
+        dueFlag,
+    } as unknown as WordRow;
+}
+
+function parseBackupReview(value: unknown): ReviewRow {
+    if (!isRecord(value)) return invalidBackup();
+    const parsed = toReviewRow(value as unknown as FSRSReviewLogEntry);
+    const reviewedAtMs = readFiniteNumber(value.reviewedAtMs);
+    const day = readRequiredString(value.day, 10);
+    if (
+        !parsed ||
+        reviewedAtMs === null ||
+        parsed.reviewedAtMs !== reviewedAtMs ||
+        !day ||
+        !/^\d{4}-\d{2}-\d{2}$/.test(day)
+    ) {
+        return invalidBackup();
+    }
+    let previousWord: Word | undefined;
+    if (value.previousWord !== undefined) {
+        previousWord = parseWordPayload(value.previousWord) ?? invalidBackup();
+    }
+    return {...parsed, day, ...(previousWord ? {previousWord} : {})} as ReviewRow;
+}
+
+function parseBackupDaily(value: unknown): DailyReviewStats {
+    if (!isRecord(value) || typeof value.day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value.day)) {
+        return invalidBackup();
+    }
+    const stats = emptyDailyStats(value.day);
+    for (const field of BACKUP_DAILY_FIELDS) {
+        const count = readFiniteNumber(value[field]);
+        if (count === null || count < 0 || !Number.isInteger(count)) return invalidBackup();
+        stats[field] = count;
+    }
+    const ratingTotal = BACKUP_RATING_FIELDS.reduce((total, field) => total + stats[field], 0);
+    return stats.reviews >= ratingTotal ? stats : invalidBackup();
+}
+
+function parseBackupHistory(value: unknown): HistoryRow {
+    if (!isRecord(value)) return invalidBackup();
+    const identityKey = readRequiredString(value.identityKey, 500);
+    const word = readRequiredString(value.word, 5000);
+    const targetLang = readRequiredString(value.targetLang, 20);
+    const lookedUpAt = readFiniteNumber(value.lookedUpAt);
+    const updatedAt = readFiniteNumber(value.updatedAt);
+    if (
+        !identityKey ||
+        !word ||
+        !targetLang ||
+        !(TARGET_LANGS as readonly string[]).includes(targetLang) ||
+        lookedUpAt === null ||
+        updatedAt === null
+    ) {
+        return invalidBackup();
+    }
+    return {
+        ...value,
+        identityKey,
+        word,
+        targetLang: targetLang as HistoryRow['targetLang'],
+        lookedUpAt,
+        updatedAt,
+    } as HistoryRow;
+}
+
+function parseBackupSense(value: unknown): SenseRow {
+    if (!isRecord(value)) return invalidBackup();
+    const id = readRequiredString(value.id, 500);
+    const scope = readRequiredString(value.scope, 5000);
+    const provenance = value.provenance;
+    const equivalents = value.equivalents;
+    const aliases = value.aliases;
+    if (
+        !id ||
+        !scope ||
+        (provenance !== 'dictionary-grounded' && provenance !== 'ai-generated') ||
+        !Array.isArray(equivalents) ||
+        !equivalents.every((item) => typeof item === 'string') ||
+        !Array.isArray(aliases) ||
+        !aliases.every((item) => typeof item === 'string') ||
+        (value.evidence !== undefined && !isRecord(value.evidence))
+    ) {
+        return invalidBackup();
+    }
+    return {
+        ...value,
+        id,
+        scope,
+        provenance,
+        equivalents: [...equivalents] as string[],
+        aliases: [...aliases] as string[],
+    } as SenseRow;
+}
+
+function parseBackupMeta(value: unknown): MetaEntry {
+    if (!isRecord(value) || typeof value.key !== 'string' || !value.key.trim()) {
+        return invalidBackup();
+    }
+    return {key: value.key.trim(), value: value.value};
+}
+
+function parseLocalBackup(value: unknown): LocalBackup {
+    if (
+        !isRecord(value) ||
+        value.format !== LOCAL_BACKUP_FORMAT ||
+        value.version !== LOCAL_BACKUP_VERSION ||
+        typeof value.createdAt !== 'string' ||
+        !Number.isFinite(Date.parse(value.createdAt)) ||
+        !isRecord(value.data)
+    ) {
+        return invalidBackup();
+    }
+    const data = value.data;
+    const words = backupArray(data, 'words').map(parseBackupWord);
+    const reviews = backupArray(data, 'reviews').map(parseBackupReview);
+    const daily = backupArray(data, 'daily').map(parseBackupDaily);
+    const history = backupArray(data, 'history').map(parseBackupHistory);
+    const senses = backupArray(data, 'senses').map(parseBackupSense);
+    const meta = backupArray(data, 'meta').map(parseBackupMeta);
+    assertUniqueBackupValues(words.map((row) => row.id), 'word ID');
+    assertUniqueBackupValues(reviews.map((row) => row.id), 'review ID');
+    assertUniqueBackupValues(daily.map((row) => row.day), 'day');
+    assertUniqueBackupValues(history.map((row) => row.identityKey), 'history identity');
+    assertUniqueBackupValues(senses.map((row) => row.id), 'sense ID');
+    assertUniqueBackupValues(meta.map((row) => row.key), 'metadata key');
+    return {
+        format: LOCAL_BACKUP_FORMAT,
+        version: LOCAL_BACKUP_VERSION,
+        createdAt: value.createdAt,
+        data: {words, reviews, daily, history, senses, meta},
+    };
+}
+
+/** Validate and merge one or more local backup files into IndexedDB. */
+export async function mergeLocalBackups(inputs: readonly unknown[]): Promise<void> {
+    if (inputs.length === 0) return;
+    // Parse the complete batch before running migrations or opening a write
+    // transaction, so one malformed file cannot partially restore a backup.
+    const backups = inputs.map(parseLocalBackup);
+    await ensureMigrated();
+    await ensureReviewHistoryReady();
+
+    const db = getDatabase();
+    await db.transaction(
+        'rw',
+        [db.words, db.reviews, db.daily, db.history, db.senses, db.meta],
+        async () => {
+            const [words, reviews, daily, history, senses, meta] = await Promise.all([
+                db.words.toArray(),
+                db.reviews.toArray(),
+                db.daily.toArray(),
+                db.history.toArray(),
+                db.senses.toArray(),
+                db.meta.toArray(),
+            ]);
+            const merged = mergeBackupData({words, reviews, daily, history, senses, meta}, backups);
+            if (merged.obsoleteWordIds.length > 0) {
+                await db.words.bulkDelete(merged.obsoleteWordIds);
+            }
+            if (merged.data.words.length > 0) await db.words.bulkPut(merged.data.words);
+            if (merged.data.reviews.length > 0) await db.reviews.bulkPut(merged.data.reviews);
+            if (merged.data.daily.length > 0) await db.daily.bulkPut(merged.data.daily);
+            if (merged.data.history.length > 0) await db.history.bulkPut(merged.data.history);
+            if (merged.data.senses.length > 0) await db.senses.bulkPut(merged.data.senses);
+            if (merged.data.meta.length > 0) await db.meta.bulkPut(merged.data.meta);
+        },
+    );
+    await Promise.all([notifyVocabularyChange(), notifyHistoryChange()]);
 }
 
 export async function listWords(): Promise<Word[]> {
