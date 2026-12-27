@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { FileUp, Plus } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { createNewWordCard } from '@/lib/fsrs'
@@ -6,7 +6,8 @@ import { cn } from '@/lib/utils'
 import { articles, type Word } from '@/lib/vocab-data'
 import { PageHeader, StatusBadge } from '../primitives'
 
-const normalise = (token: string) => token.toLowerCase().replace(/[.,:;!?“”"()]/g, '')
+const normalise = (token: string) =>
+    token.toLowerCase().replace(/[.,:;!?“”"()]/g, '')
 
 export function ReaderPage({ words, onAdd }: { words: Word[]; onAdd: (w: Word) => void }) {
   const [activeId, setActiveId] = useState(articles[0]?.id ?? '')
@@ -21,14 +22,30 @@ export function ReaderPage({ words, onAdd }: { words: Word[]; onAdd: (w: Word) =
     )
   }
 
-  const lookup = (token: string) => {
+  // Memoize a normalized term/lemma map so lookups are O(1) per token instead
+  // of O(N) words.find calls on every render. Multiword terms are keyed by
+  // their full normalized form; single-word terms also index their final word
+  // so inflected token lookups still resolve.
+  const termMap = useMemo(() => {
+    const map = new Map<string, Word>()
+    for (const word of words) {
+      const term = word.term.trim()
+      if (!term) continue
+      const key = normalise(term)
+      if (!map.has(key)) map.set(key, word)
+      const lastWord = term.split(/\s+/).pop() ?? ''
+      const lastKey = normalise(lastWord)
+      if (lastKey && !map.has(lastKey)) map.set(lastKey, word)
+    }
+    return map
+  }, [words])
+
+  const lookup = (token: string): Word | undefined => {
     const t = normalise(token)
     if (!t) return undefined
-    return words.find((w) => {
-      const base = w.term.trim().split(/\s+/).pop()?.toLowerCase() ?? ''
-      if (!base) return false
-      return t === base || (base.length > 4 && t.startsWith(base.slice(0, -1)))
-    })
+    // Exact normalized match only; the broad prefix heuristic that could
+    // identify unrelated words as known is intentionally removed.
+    return termMap.get(t)
   }
 
   const selectedWord = selected ? lookup(selected) : undefined

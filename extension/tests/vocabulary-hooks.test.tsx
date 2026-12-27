@@ -63,12 +63,17 @@ function makeWord(id: string, overrides: Partial<Word> = {}): Word {
 
 async function insertWords(words: readonly Word[]) {
     const now = Date.now()
-    const rows: WordRow[] = words.map((word, index) => ({
-        ...word,
-        identityKey: word.identityKey ?? `identity-${word.id}`,
-        createdAt: word.createdAt ?? now + index,
-        updatedAt: word.updatedAt ?? now + index,
-    }))
+    const rows: WordRow[] = words.map((word, index) => {
+        const dueAtMs = now + (word.dueInDays ?? 0) * 24 * 60 * 60 * 1000
+        return {
+            ...word,
+            identityKey: word.identityKey ?? `identity-${word.id}`,
+            createdAt: word.createdAt ?? now + index,
+            updatedAt: word.updatedAt ?? now + index,
+            dueAtMs,
+            dueFlag: dueAtMs <= now ? 1 : 0,
+        }
+    })
 
     await getLocalDatabase().words.bulkAdd(rows)
 }

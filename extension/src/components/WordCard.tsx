@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import type { ReactNode, Ref } from 'react';
 import {
   Box,
@@ -23,8 +23,9 @@ import {
   X,
 } from 'lucide-react';
 
-import { getContextualGloss } from '../lib/lookup';
+import { getLexicalGloss } from '../lib/lookup';
 import { getTranslationLabel } from '../lib/settings';
+import { loadUnifiedSettings } from '../lib/settings-repository';
 import type { LookupResult, Meaning, TargetLang } from '../lib/types';
 import { SpeakButton } from './SpeakButton';
 
@@ -99,6 +100,8 @@ interface WordCardFrameProps {
   maxHeight: number;
   /** Fixed action row rendered below the scrollable body. */
   footer?: ReactNode;
+  pronunciationRate?: number;
+  autoPlayPronunciation?: boolean;
   children: ReactNode;
 }
 
@@ -120,6 +123,8 @@ export function WordCardFrame({
   cardRef,
   maxHeight,
   footer,
+  pronunciationRate = 1,
+  autoPlayPronunciation = false,
   children,
 }: WordCardFrameProps) {
   const titleId = useId();
@@ -237,7 +242,13 @@ export function WordCardFrame({
             ) : null}
           </Box>
 
-          <SpeakButton text={word} label="Listen to this word" lang={lang} />
+          <SpeakButton
+            text={word}
+            label="Listen to this word"
+            lang={lang}
+            rate={pronunciationRate}
+            autoPlay={autoPlayPronunciation}
+          />
         </Box>
       </Box>
 
@@ -272,6 +283,7 @@ export function WordCardFrame({
 interface MeaningGroup {
   key: string;
   partOfSpeech: string;
+  definitionLanguage?: string;
   definitions: string[];
 }
 
@@ -284,11 +296,12 @@ function groupMeanings(meanings: Meaning[]): MeaningGroup[] {
     const definition = meaning.definition.trim();
     if (!definition) continue;
 
-    const key = partOfSpeech.toLowerCase();
+    const definitionLanguage = meaning.definition_language?.trim().toLowerCase();
+    const key = `${partOfSpeech.toLowerCase()}|${definitionLanguage ?? ''}`;
     const existingIndex = indexByKey.get(key);
     if (existingIndex === undefined) {
       indexByKey.set(key, groups.length);
-      groups.push({ key, partOfSpeech, definitions: [definition] });
+      groups.push({ key, partOfSpeech, definitionLanguage, definitions: [definition] });
       continue;
     }
 
@@ -455,10 +468,12 @@ function ExampleSentences({
   examples,
   word,
   language,
+  rate = 1,
 }: {
   examples: Example[];
   word: string;
   language: string;
+  rate?: number;
 }) {
   return (
     <Box
@@ -486,7 +501,7 @@ function ExampleSentences({
               >
                 {translation}
               </Typography>
-              <SpeakButton text={sentence} label="Listen to this example" lang={language} />
+              <SpeakButton text={sentence} label="Listen to this example" lang={language} rate={rate} />
               <CopyButton text={sentence} />
             </Box>
           </Box>
@@ -538,6 +553,8 @@ export interface WordCardProps {
   onToggleSave?: () => void;
   pinned?: boolean;
   onTogglePin?: () => void;
+  onMoreExamples?: () => void;
+  moreExamplesLoading?: boolean;
 }
 
 export function WordCard({
@@ -555,11 +572,33 @@ export function WordCard({
   onToggleSave,
   pinned,
   onTogglePin,
+  onMoreExamples,
+  moreExamplesLoading = false,
 }: WordCardProps) {
   const [exploreOpen, setExploreOpen] = useState(false);
   const exploreId = useId();
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const diagnosticsId = useId();
+  const [pronunciationRate, setPronunciationRate] = useState(1);
+  const [autoPlayPronunciation, setAutoPlayPronunciation] = useState(false);
+  const [pronunciationReady, setPronunciationReady] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    void loadUnifiedSettings()
+      .then((settings) => {
+        if (!active) return;
+        setPronunciationRate(settings.pronunciationRate);
+        setAutoPlayPronunciation(settings.pronunciationAutoPlay);
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (active) setPronunciationReady(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Fall back to local state so Save and Pin are always present, even when the
   // parent does not control them yet.
@@ -571,14 +610,13 @@ export function WordCard({
   const handleTogglePin = onTogglePin ?? (() => setLocalPinned((value) => !value));
 
   const groups = groupMeanings(data.meanings);
-  const aiInferred = groups.length === 0;
   const senseSummary = data.sense_summary?.trim() ?? '';
   const translationLabel = getTranslationLabel(targetLang);
   const sources = Array.from(
     new Set(data.meanings.map((meaning) => formatSource(meaning.source)).filter(Boolean)),
   ).join(' · ');
 
-  const primaryPartOfSpeech = groups[0]?.partOfSpeech;
+  const primaryPartOfSpeech = data.lexical?.partOfSpeech || groups[0]?.partOfSpeech;
   const meta = [
     primaryPartOfSpeech?.toLowerCase(),
     cefrLevel?.toUpperCase(),
@@ -587,12 +625,12 @@ export function WordCard({
     .filter(Boolean)
     .join(' · ');
 
-  const contextGloss = contextTranslation?.trim() || getContextualGloss(data);
+  const contextGloss = data.lexical ? getLexicalGloss(data) : contextTranslation?.trim() || getLexicalGloss(data);
   const dictionaryGloss = groups[0]?.definitions[0] ?? '';
   const gloss = contextGloss || dictionaryGloss;
-  const glossProvenance: Provenance = contextGloss || aiInferred ? 'ai' : 'dictionary';
+  const glossProvenance: Provenance = data.lexical?.provenance === 'dictionary-grounded' ? 'dictionary' : 'ai';
   const entryDefinition = data.entry?.definition?.trim() ?? '';
-  const explanationSource = senseSummary || entryDefinition;
+  const explanationSource = data.lexical ? data.lexical.definition : senseSummary || entryDefinition;
   const explanation = explanationSource && explanationSource !== gloss ? explanationSource : '';
   const [firstExample, ...moreExamples] = data.examples;
   const hasMoreExamples = moreExamples.length > 0;
@@ -649,11 +687,13 @@ export function WordCard({
       cardRef={cardRef}
       maxHeight={maxHeight}
       footer={footer}
+      pronunciationRate={pronunciationRate}
+      autoPlayPronunciation={autoPlayPronunciation && pronunciationReady}
     >
       <Box component="section" aria-label="Meaning in context">
         <Box sx={sectionHeaderSx}>
           <Typography variant="body2" component="p" sx={sectionLabelSx}>
-            {aiInferred ? 'AI-inferred meaning' : 'Meaning in context'}
+            {data.lexical ? 'Meaning' : 'Meaning in context · unverified history'}
           </Typography>
           {gloss ? (
             <SourceTag
@@ -697,6 +737,19 @@ export function WordCard({
           </Typography>
         ) : null}
       </Box>
+
+      {!data.lexical ? (
+        <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>Select this word on a page to refresh its meaning with context.</Typography>
+      ) : null}
+      {data.lexical?.lemma && data.lexical.lemma.normalize('NFC').toLocaleLowerCase() !== data.word.normalize('NFC').toLocaleLowerCase() ? (
+        <Typography variant="body2" sx={{ mt: 1 }}>Lemma: {data.lexical.lemma}</Typography>
+      ) : null}
+      {data.senseNote?.trim() ? (
+        <Box component="section" aria-label="Usage in this sentence" sx={{ mt: 1.5 }}>
+          <Typography variant="body2" sx={sectionLabelSx}>Usage in this sentence</Typography>
+          <Typography variant="body2">{data.senseNote}</Typography>
+        </Box>
+      ) : null}
 
       {context?.sentence ? (
         <Box
@@ -747,8 +800,21 @@ export function WordCard({
           <Typography variant="body2" component="h3" sx={sectionLabelSx}>
             Example
           </Typography>
-          <ExampleSentences examples={[firstExample]} word={data.word} language={data.language} />
+          <ExampleSentences examples={[firstExample]} word={data.word} language={data.language} rate={pronunciationRate} />
         </Box>
+      ) : null}
+
+      {onMoreExamples && data.examples.length < 5 ? (
+        <Button
+          type="button"
+          variant="outlined"
+          size="small"
+          disabled={moreExamplesLoading}
+          onClick={onMoreExamples}
+          sx={{ mt: 1.5, alignSelf: 'flex-start', textTransform: 'none' }}
+        >
+          {moreExamplesLoading ? 'Generating examples…' : 'More examples'}
+        </Button>
       ) : null}
 
       <Collapse in={exploreOpen} timeout={200} unmountOnExit>
@@ -776,6 +842,7 @@ export function WordCard({
                       }}
                     >
                       {group.partOfSpeech}
+                      {group.definitionLanguage ? ` · ${group.definitionLanguage === 'en' ? 'English definition' : `${group.definitionLanguage.toUpperCase()} definition`}` : ''}
                     </Typography>
                     <Box
                       component="ol"
@@ -818,7 +885,7 @@ export function WordCard({
                   {translationLabel}
                 </Typography>
               </Typography>
-              <ExampleSentences examples={moreExamples} word={data.word} language={data.language} />
+              <ExampleSentences examples={moreExamples} word={data.word} language={data.language} rate={pronunciationRate} />
             </Box>
           ) : null}
 

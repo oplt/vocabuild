@@ -238,7 +238,7 @@ describe('story generator', () => {
         targetLanguage: 'en',
         allowOfflineFallback: false,
       }),
-    ).rejects.toThrow(/No Groq API key configured/);
+    ).rejects.toThrow(/No provider API key configured/);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -285,7 +285,7 @@ describe('story generator', () => {
       preferredLevel: 'B2',
     });
 
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
     expect(story.coveredWords).toEqual(['cat', 'dog']);
     expect(story.missingWords).toEqual(['bird']);
     expect(story.coverageRate).toBe(67);
@@ -305,12 +305,13 @@ describe('story generator', () => {
           }),
         ),
       )
-      .mockRejectedValueOnce(new TypeError('network failed'));
+      .mockRejectedValueOnce(new TypeError('network failed'))
+      .mockResolvedValueOnce(groqResponse(JSON.stringify(storyPayload())));
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
 
     const story = await generateDailyStory(words, { targetLanguage: 'en' });
 
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
     expect(story.paragraphs[0]).toBe('The cat slept.');
     expect(story.missingWords).toEqual(['dog']);
     expect(warnSpy).toHaveBeenCalled();
@@ -338,11 +339,12 @@ describe('story generator', () => {
             paragraphs: ['The cat and the dog slept.', 'Paragraph two.', 'Paragraph three.'],
           }),
         ),
-      );
+      )
+      .mockResolvedValueOnce(groqResponse(JSON.stringify(storyPayload())));
 
     const story = await generateDailyStory(words, { targetLanguage: 'en' });
 
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
     expect(story.coverageRate).toBe(100);
     expect(story.missingWords).toEqual([]);
   });
@@ -363,7 +365,7 @@ describe('story generator', () => {
 
     const init = fetchMock.mock.calls[0]?.[1];
     const body = JSON.parse(String(init?.body));
-    expect(body.messages[0].content).toContain('You are a English language tutor');
+    expect(body.messages[0].content).not.toContain('You are a English language tutor');
     expect(JSON.parse(body.messages[1].content).targetLanguage).toBe('English');
   });
 
@@ -419,9 +421,9 @@ describe('story generator', () => {
     ];
 
     for (const exercises of invalidExerciseSets) {
-      fetchMock.mockResolvedValueOnce(
-        groqResponse(JSON.stringify({ ...storyPayload(), exercises })),
-      );
+      fetchMock
+        .mockResolvedValueOnce(groqResponse(JSON.stringify(storyPayload())))
+        .mockResolvedValueOnce(groqResponse(JSON.stringify({ exercises })));
       await expect(
         generateDailyStory([makeWord('cat', { example: 'The cat sat.' })], {
           targetLanguage: 'en',
@@ -455,7 +457,7 @@ describe('writing feedback', () => {
 
     expect(result).toMatchObject({
       source: 'local',
-      verdict: 'correct',
+      verdict: 'partial',
       targetWordUsed: true,
       correctedSentence: 'The cat sat down.',
       suggestions: [],
@@ -493,7 +495,7 @@ describe('writing feedback', () => {
 
     expect(result).toMatchObject({
       source: 'local',
-      verdict: 'correct',
+      verdict: 'partial',
       targetWordUsed: true,
     });
   });
@@ -548,7 +550,7 @@ describe('writing feedback', () => {
 
     expect(result).toMatchObject({
       source: 'local',
-      verdict: 'correct',
+      verdict: 'partial',
       targetWordUsed: true,
     });
     expect(result.note).toContain('local check');
@@ -612,7 +614,7 @@ describe('writing feedback', () => {
 
     expect(result).toMatchObject({
       source: 'local',
-      verdict: 'correct',
+      verdict: 'partial',
       targetWordUsed: true,
     });
     expect(result.note).toContain('local check');

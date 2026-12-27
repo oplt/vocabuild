@@ -50,7 +50,9 @@ export async function loadSettings(): Promise<Settings> {
       enabled: unified.enabled,
     };
   } catch (error) {
-    console.warn('[Vocabuild] Could not read settings; using defaults.', error);
+    if (!(error instanceof Error && /Extension context invalidated/i.test(error.message))) {
+      console.warn('[Vocabuild] Could not read settings; using defaults.', error);
+    }
     return { ...DEFAULT_SETTINGS };
   }
 }

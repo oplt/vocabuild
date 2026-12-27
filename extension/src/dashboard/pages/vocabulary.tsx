@@ -223,6 +223,9 @@ export function VocabularyPage({
                     ) : (
                       <div>
                         <p className="font-medium">{w.term}</p>
+                        {w.senseId?.startsWith('legacy:') ? (
+                          <p className="text-xs text-muted-foreground" title="Select this word in context to refresh its meaning">Legacy meaning · refresh by selecting it again in context</p>
+                        ) : null}
                         <p className="text-xs text-muted-foreground">{w.partOfSpeech}</p>
                       </div>
                     )}

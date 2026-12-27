@@ -13,9 +13,20 @@ export function PageHeader({ title, description, children }: { title: string; de
   )
 }
 
-export function Panel({ title, action, className, children }: { title?: string; action?: React.ReactNode; className?: string; children: React.ReactNode }) {
+export function Panel({
+  title,
+  action,
+  className,
+  children,
+  ...props
+}: Omit<React.HTMLAttributes<HTMLElement>, 'title'> & {
+  title?: string
+  action?: React.ReactNode
+  className?: string
+  children: React.ReactNode
+}) {
   return (
-    <section className={cn('rounded-xl border bg-card p-4 shadow-[var(--shadow-subtle)]', className)}>
+    <section {...props} className={cn('rounded-xl border bg-card p-4 shadow-[var(--shadow-subtle)]', className)}>
       {(title || action) && (
         <div className="mb-3 flex items-center justify-between gap-2">
           {title && <h2 className="text-sm font-semibold">{title}</h2>}

@@ -16,11 +16,21 @@ function getErrorTitle(code: LookupErrorPayload['code']): string {
       return 'Request timed out';
     case 'groq_unreachable':
       return 'Groq unreachable';
+    case 'provider_unreachable':
+      return 'Provider unreachable';
     case 'rate_limited':
-      return 'Groq rate limit reached';
+      return 'Provider rate limit reached';
     case 'groq_not_configured':
     case 'groq_auth_failed':
       return 'Groq is not configured';
+    case 'provider_not_configured':
+      return 'Provider is not configured';
+    case 'provider_auth_failed':
+      return 'Provider access denied';
+    case 'provider_unsupported':
+      return 'Provider is not supported';
+    case 'extension_reloaded':
+      return 'Extension reloaded';
     case 'generation_failed':
       return 'Could not generate examples';
     case 'invalid_request':
@@ -77,7 +87,7 @@ export function ErrorState({ error, onRetry, retrying = false }: ErrorStateProps
         }
         sx={{ mt: 1.25 }}
       >
-        {retrying ? 'Retrying…' : 'Try again'}
+        {retrying ? 'Retrying…' : error.code === 'extension_reloaded' ? 'Refresh page' : 'Try again'}
       </Button>
     </Alert>
   );

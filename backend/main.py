@@ -10,13 +10,15 @@ The module also supports ``uvicorn backend.main:app`` from the repository root.
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import os
 import threading
 import time
-from collections import OrderedDict
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as FutureTimeout
+from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import TypeVar
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
@@ -33,8 +35,12 @@ try:  # Works with both ``uvicorn main:app`` and ``uvicorn backend.main:app``.
         HealthResponse,
         LookupRequest,
         LookupResponse,
+        Meaning,
+        WordEntry,
     )
-    from .services import dictionary, groq_service
+    from .services import dictionary, lookup_service
+    from .services.lookup_cache import LookupCache
+    from .providers import ProviderError, close_providers, configured_provider
 except ImportError:  # pragma: no cover - exercised by ``uvicorn main:app``
     from models import (  # type: ignore[no-redef]
         DEFAULT_EXAMPLE_LABELS,
@@ -42,8 +48,12 @@ except ImportError:  # pragma: no cover - exercised by ``uvicorn main:app``
         HealthResponse,
         LookupRequest,
         LookupResponse,
+        Meaning,
+        WordEntry,
     )
-    from services import dictionary, groq_service  # type: ignore[no-redef]
+    from services import dictionary, lookup_service  # type: ignore[no-redef]
+    from services.lookup_cache import LookupCache  # type: ignore[no-redef]
+    from providers import ProviderError, close_providers, configured_provider  # type: ignore[no-redef]
 
 LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
 logging.basicConfig(
@@ -52,29 +62,34 @@ logging.basicConfig(
 )
 logger = logging.getLogger("vocabuild")
 
-CACHE_MAX_ENTRIES = 500
-DICTIONARY_BUDGET_SECONDS = 6.0
-_dictionary_pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="dictionary")
+LOOKUP_VERSIONS = json.loads((Path(__file__).resolve().parent.parent / "shared" / "lookup-version.json").read_text(encoding="utf-8"))
+
+REQUEST_DEADLINE_SECONDS = 19.0
+DICTIONARY_WAIT_SECONDS = 1.0
+CACHE_TTL_SECONDS = 60 * 60
+INCOMPLETE_CACHE_TTL_SECONDS = 30
+_dictionary_pool: ThreadPoolExecutor | None = None
 _dictionary_slots = threading.BoundedSemaphore(16)
+_lookup_cache = LookupCache()
+T = TypeVar("T")
 
 
-def _submit_dictionary(word: str, language: str | None = None):
+def _submit_dictionary(word: str, language: str | None = None, deadline: float | None = None):
     if not _dictionary_slots.acquire(blocking=False):
         return None
     try:
+        pool = _dictionary_pool
+        if pool is None:
+            raise RuntimeError("Dictionary pool is closed")
         if language is None:
-            future = _dictionary_pool.submit(dictionary.prefetch, word)
+            future = pool.submit(dictionary.prefetch, word, deadline)
         else:
-            future = _dictionary_pool.submit(dictionary.lookup_word, word, language)
+            future = pool.submit(dictionary.lookup_word, word, language, deadline)
     except BaseException:
         _dictionary_slots.release()
         raise
     future.add_done_callback(lambda _: _dictionary_slots.release())
     return future
-
-
-_cache: "OrderedDict[str, LookupResponse]" = OrderedDict()
-_cache_lock = threading.Lock()
 
 
 def _cors_origins() -> list[str]:
@@ -84,41 +99,52 @@ def _cors_origins() -> list[str]:
     return [origin.strip().rstrip("/") for origin in raw.split(",") if origin.strip()]
 
 
-def _cache_key(word: str, sentence: str, target_lang: str, context: str = "") -> str:
-    # The in-memory key intentionally follows the spec: word|hash(sentence)|lang.
+def _cache_key(
+    word: str,
+    sentence: str,
+    target_lang: str,
+    context: str = "",
+    example_count: int = 5,
+) -> str:
+    config, _ = configured_provider(require_key=False)
     sentence_digest = hashlib.sha256(f"{sentence.strip()}\0{context.strip()}".encode("utf-8")).hexdigest()[:16]
-    return f"{word.strip().casefold()}|{sentence_digest}|{target_lang}"
-
-
-def _cache_get(key: str) -> LookupResponse | None:
-    with _cache_lock:
-        cached = _cache.get(key)
-        if cached is None:
-            return None
-        _cache.move_to_end(key)
-        return cached.model_copy(deep=True)
-
-
-def _cache_set(key: str, response: LookupResponse) -> None:
-    with _cache_lock:
-        _cache[key] = response.model_copy(deep=True)
-        _cache.move_to_end(key)
-        while len(_cache) > CACHE_MAX_ENTRIES:
-            _cache.popitem(last=False)
+    return json.dumps((
+        LOOKUP_VERSIONS["contractVersion"], LOOKUP_VERSIONS["promptVersion"],
+        config.cache_identity, "examples-2-or-5", lookup_service.effective_generation_settings(),
+        word.strip().casefold(), sentence_digest,
+        target_lang, f"examples-{example_count}",
+    ), ensure_ascii=False)
 
 
 def clear_cache() -> None:
     """Drop all cached lookups (useful in tests)."""
-    with _cache_lock:
-        _cache.clear()
+    _lookup_cache.clear()
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    global _dictionary_pool
+    dictionary.open_client()
+    _dictionary_pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="dictionary")
+    try:
+        yield
+    finally:
+        pool, _dictionary_pool = _dictionary_pool, None
+        if pool is not None:
+            shutdown = getattr(pool, "shutdown", None)
+            if callable(shutdown):
+                shutdown(wait=True, cancel_futures=True)
+        dictionary.close_client()
+        close_providers()
 
 
 app = FastAPI(
+    lifespan=lifespan,
     title="Vocabuild API",
     version="1.0.0",
     description=(
-        "Local backend for the Vocabuild browser extension. Looks up words "
-        "definitions on Wiktionary and asks Groq for five fresh, context-matched "
+        "Optional backend for Vocabuild. Looks up word "
+        "definitions on Wiktionary and asks the selected provider for context-matched "
         "example sentences with translations."
     ),
 )
@@ -140,13 +166,13 @@ app.add_middleware(
     "/health",
     response_model=HealthResponse,
     tags=["system"],
-    summary="Check that the backend is up and whether Groq is configured",
+    summary="Check that the backend is up and whether generation is configured",
 )
 def health() -> HealthResponse:
     return HealthResponse(
         status="ok",
-        groq_configured=groq_service.is_configured(),
-        model=groq_service.get_model_name(),
+        groq_configured=lookup_service.is_configured(),
+        model=lookup_service.get_model_name(),
     )
 
 
@@ -154,63 +180,98 @@ def health() -> HealthResponse:
     "/lookup",
     response_model=LookupResponse,
     tags=["lookup"],
-    summary="Look up a word and generate five context-matched examples",
+    summary="Look up a word and generate context-matched examples",
 )
 def lookup(request: LookupRequest) -> LookupResponse:
-    started_at = time.perf_counter()
-    cache_key = _cache_key(
-        request.word, request.sentence, request.target_lang, request.context
-    )
-
-    cached = _cache_get(cache_key)
-    if cached is not None:
-        logger.info(
-            "lookup cache hit target_lang=%s elapsed_ms=%.0f",
-            request.target_lang,
-            (time.perf_counter() - started_at) * 1000,
-        )
-        return cached
-
-    # 1) Start the dictionary lookup in the background so it runs alongside Groq.
-    dictionary_future = _submit_dictionary(request.word)
-
-    # 2) Generate the sense summary and five examples with Groq.
+    started_at = time.monotonic()
     try:
-        generated = groq_service.generate_examples(
+        cache_key = _cache_key(
+            request.word, request.sentence, request.target_lang, request.context, request.example_count
+        )
+    except ProviderError as error:
+        raise HTTPException(error.status_code, detail={"code": error.code, "message": error.message}) from error
+    try:
+        return _lookup_cache.run(
+            cache_key, lambda: _produce_lookup(request, started_at),
+            wait_timeout=max(0.0, started_at + REQUEST_DEADLINE_SECONDS - time.monotonic()),
+        )
+    except FutureTimeout as error:
+        raise HTTPException(status_code=504, detail={"code": "timeout", "message": "Lookup deadline exceeded."}) from error
+
+
+def _wait_for_dictionary(future: Future[T], deadline: float, budget: float) -> T:
+    if future.done():
+        return future.result()
+    remaining = min(budget, deadline - time.monotonic())
+    if remaining <= 0:
+        raise FutureTimeout("Dictionary wait budget exhausted")
+    return future.result(timeout=remaining)
+
+
+def _collect_dictionary(prefetch: Future | None, request: LookupRequest, source_language: str,
+                        lemma: str, deadline: float) -> list[Meaning]:
+    if prefetch is None:
+        raise RuntimeError("Dictionary queue is full")
+    _wait_for_dictionary(prefetch, deadline, DICTIONARY_WAIT_SECONDS)
+    enrichment_deadline = min(deadline, time.monotonic() + DICTIONARY_WAIT_SECONDS)
+    def collect(query: str) -> list[Meaning]:
+        future = _submit_dictionary(query, source_language, enrichment_deadline)
+        if future is None:
+            raise RuntimeError("Dictionary queue is full")
+        try:
+            return _wait_for_dictionary(future, enrichment_deadline, DICTIONARY_WAIT_SECONDS)
+        except Exception:
+            future.cancel()
+            raise
+
+    meanings = collect(request.word)
+    if not meanings and lemma.strip() and lemma.strip().casefold() != request.word.casefold():
+        meanings = collect(lemma.strip())
+    return meanings
+
+
+def _produce_lookup(request: LookupRequest, started_at: float) -> tuple[LookupResponse, float]:
+    deadline = started_at + REQUEST_DEADLINE_SECONDS
+
+    # 1) Start dictionary lookup alongside generation.
+    dictionary_future = _submit_dictionary(request.word, deadline=deadline)
+
+    # 2) Generate the sense summary and requested examples.
+    try:
+        generated = lookup_service.generate_examples(
             request.word,
             request.sentence,
             request.target_lang,
             context=request.context,
+            example_count=request.example_count,
+            request_deadline=deadline,
         )
-    except groq_service.GroqServiceError as error:
+    except ProviderError as error:
         if dictionary_future is not None:
             dictionary_future.cancel()
         logger.warning(
-            "Groq lookup failed code=%s status=%s",
+            "Provider lookup failed code=%s status=%s",
             error.code,
             error.status_code,
         )
         raise HTTPException(
             status_code=error.status_code,
             detail={"code": error.code, "message": error.message},
-            headers=error.headers or None,
+            headers={"Retry-After": error.retry_after} if error.retry_after else None,
         ) from error
+
+    if time.monotonic() >= deadline:
+        if dictionary_future is not None:
+            dictionary_future.cancel()
+        raise HTTPException(status_code=504, detail={"code": "timeout", "message": "Lookup deadline exceeded."})
 
     # 3) Collect the best-effort dictionary data for the detected language.
     dictionary_ok = True
     try:
-        remaining = DICTIONARY_BUDGET_SECONDS - (time.perf_counter() - started_at)
-        if remaining <= 0:
-            raise TimeoutError('Dictionary budget exhausted')
-        if dictionary_future is not None:
-            dictionary_future.result(timeout=remaining)
-        remaining = DICTIONARY_BUDGET_SECONDS - (time.perf_counter() - started_at)
-        if remaining <= 0:
-            raise TimeoutError('Dictionary budget exhausted')
-        dictionary_future = _submit_dictionary(request.word, generated.source_language)
-        if dictionary_future is None:
-            raise RuntimeError('Dictionary queue is full')
-        meanings = dictionary_future.result(timeout=remaining)
+        meanings = _collect_dictionary(
+            dictionary_future, request, generated.source_language,
+            generated.lexical.lemma, deadline,
+        )
     except Exception as error:  # noqa: BLE001 - keep the endpoint available
         if dictionary_future is not None:
             dictionary_future.cancel()
@@ -218,12 +279,12 @@ def lookup(request: LookupRequest) -> LookupResponse:
         meanings, dictionary_ok = [], False
 
     # Show the part of speech used in this sentence first.
-    used_as = generated.part_of_speech.strip().casefold()
+    used_as = generated.lexical.part_of_speech.strip().casefold()
     meanings = sorted(meanings, key=lambda meaning: meaning.part_of_speech != used_as)
 
     response = LookupResponse(
         word=request.word,
-        lemma=generated.lemma,
+        lemma=generated.lexical.lemma,
         language=generated.source_language,
         meanings=meanings,
         examples=[
@@ -232,20 +293,30 @@ def lookup(request: LookupRequest) -> LookupResponse:
                 translation=example.translation,
                 label=example.label.strip() or DEFAULT_EXAMPLE_LABELS[index],
             )
-            for index, example in enumerate(generated.examples[:5])
+            for index, example in enumerate(generated.examples[: request.example_count])
         ],
-        sense_summary=generated.sense_summary,
-        entry=generated.entry,
+        sense_summary=generated.lexical.definition,
+        senseNote=generated.sense_note,
+        lexical=generated.lexical,
+        contractVersion=LOOKUP_VERSIONS["contractVersion"],
+        promptVersion=LOOKUP_VERSIONS["promptVersion"],
+        enrichmentStatus="complete" if dictionary_ok else "incomplete",
+        dictionaryRetryAt=None if dictionary_ok else time.time() + INCOMPLETE_CACHE_TTL_SECONDS,
+        entry=WordEntry(
+            part_of_speech=generated.lexical.part_of_speech,
+            definition=generated.lexical.definition,
+            equivalents=generated.lexical.equivalents,
+            **generated.entry.model_dump(),
+        ),
     )
-    # Never cache a result that is incomplete because of a temporary outage.
-    if dictionary_ok:
-        _cache_set(cache_key, response)
-
     logger.info(
         "lookup complete target_lang=%s meanings=%d examples=%d elapsed_ms=%.0f",
         request.target_lang,
         len(response.meanings),
         len(response.examples),
-        (time.perf_counter() - started_at) * 1000,
+        (time.monotonic() - started_at) * 1000,
     )
-    return response.model_copy(deep=True)
+    ttl = INCOMPLETE_CACHE_TTL_SECONDS
+    if dictionary_ok:
+        ttl = CACHE_TTL_SECONDS if meanings else dictionary.DICTIONARY_MISSING_TTL_SECONDS
+    return response, ttl

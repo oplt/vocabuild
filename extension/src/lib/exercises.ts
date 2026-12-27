@@ -1,5 +1,5 @@
 import { normalizeHistoryWordKey, parseHistoryEntries } from './history';
-import { getContextualTranslation } from './lookup';
+import { getLexicalGloss } from './lookup';
 import type { Word } from './vocab-data';
 
 export const EXERCISE_TYPES = [
@@ -157,7 +157,7 @@ export function collectEncounteredWords(
     const result = entry.result;
 
     const translation =
-      getContextualTranslation(result) ||
+      getLexicalGloss(result) ||
       nonEmpty(saved?.translation);
     if (!translation) continue;
 

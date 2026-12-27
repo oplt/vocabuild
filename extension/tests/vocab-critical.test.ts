@@ -343,7 +343,7 @@ describe('strict vocabulary payload and FSRS validation', () => {
 });
 
 describe('legacy vocabulary migration', () => {
-    it('migrates lenient records once, deduplicates identities, and removes the legacy key', async () => {
+    it('migrates lenient records once, preserves duplicate cards, and removes the legacy key', async () => {
         localStorageMock.setItem(
             'vocabuild:words',
             JSON.stringify([
@@ -367,8 +367,12 @@ describe('legacy vocabulary migration', () => {
 
         const words = await context.storage.listWords();
 
-        expect(words).toHaveLength(2);
-        expect(words.find((word) => word.term === 'Legacy')).toMatchObject({
+        expect(words).toHaveLength(3);
+        expect(words.filter((word) => word.term === 'Legacy').map((word) => word.id).sort()).toEqual([
+            'legacy-duplicate', 'w_1700000000000_old',
+        ]);
+        expect(new Set(words.filter((word) => word.term === 'Legacy').map((word) => word.senseId)).size).toBe(2);
+        expect(words.find((word) => word.id === 'w_1700000000000_old')).toMatchObject({
             id: 'w_1700000000000_old',
             term: 'Legacy',
             translation: '—',
@@ -389,7 +393,7 @@ describe('legacy vocabulary migration', () => {
             'vocabuild:words',
             JSON.stringify([{term: 'Should not migrate'}]),
         );
-        expect(await context.storage.listWords()).toHaveLength(2);
+        expect(await context.storage.listWords()).toHaveLength(3);
         expect(
             (await context.storage.listWords()).some(
                 (word) => word.term === 'Should not migrate',

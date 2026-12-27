@@ -1,0 +1,16 @@
+2. In Vocabuild’s popup Settings, enter:
+   - AI provider: Local OpenAI-compatible
+   - Model identifier: qwen3.5:4b
+   - Provider base URL: http://127.0.0.1:11434/v1
+   - Local endpoint API key: leave blank
+
+Copy Vocabuild’s ID from chrome://extensions, then run sudo systemctl edit ollama.service and add:
+
+[Service]
+Environment="OLLAMA_ORIGINS=chrome-extension://YOUR_EXTENSION_ID"
+nnoidniodgmmncbhkbmmnoilifoebpgc
+
+Keep any origins already configured in that variable. Then run:
+
+sudo systemctl daemon-reload
+sudo systemctl restart ollama

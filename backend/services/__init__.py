@@ -1,1 +1,1 @@
-"""External service clients: Wiktionary/Linguin dictionary and Groq examples."""
+"""Dictionary evidence and provider-independent lexical generation."""

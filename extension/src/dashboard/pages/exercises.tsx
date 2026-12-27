@@ -642,7 +642,10 @@ function FreeWritingCard({
         language: exercise.language,
       })
       setFeedback(result)
-      onChecked(result.verdict === 'correct')
+      // Local checks are formatting heuristics only; do not award FSRS
+      // success solely from them. AI-graded "correct" is the only signal
+      // strong enough to count as a successful practice attempt.
+      onChecked(result.source === 'ai' && result.verdict === 'correct')
     } catch {
       setError('Could not evaluate your sentence. Please try again.')
     } finally {

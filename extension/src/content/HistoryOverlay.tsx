@@ -15,15 +15,19 @@ import { BookmarkCheck, BookmarkPlus, History, Trash2, X } from 'lucide-react';
 import { WordCard, WordCardFrame } from '../components/WordCard';
 import { buildLookupIdentityKey, lookupResultToWord } from '../lib/word-identity';
 import {
-  clearHistory,
+  clearHistory as clearHistoryLocally,
   HISTORY_STORAGE_KEY,
-  loadHistory,
-  normalizeHistoryWordKey,
+  HISTORY_REVISION_KEY,
+  historyEntryIdentity,
+  loadHistoryPage as loadHistoryPageLocally,
+  loadHistoryWindow as loadHistoryWindowLocally,
   parseHistoryEntries,
-  removeHistoryEntry,
+  removeHistoryEntry as removeHistoryEntryLocally,
 } from '../lib/history';
 import type {
   HistoryEntry,
+  LookupResponse,
+  LookupResult,
   VocabStatusMessage,
   VocabStatusResponse,
   VocabToggleMessage,
@@ -39,6 +43,46 @@ interface HistoryOverlayProps {
   registerEscapeHandler: (handler: (() => boolean) | null) => void;
 }
 
+interface HistoryResponse {
+  ok?: boolean;
+  entries?: HistoryEntry[];
+  error?: string;
+}
+
+function canUseHistoryWorker(): boolean {
+  return typeof chrome !== 'undefined' && typeof chrome.runtime?.sendMessage === 'function';
+}
+
+async function historyRequest(message: Record<string, unknown>): Promise<HistoryResponse> {
+  const response = await chrome.runtime.sendMessage(message) as HistoryResponse | undefined;
+  if (!response?.ok) throw new Error(response?.error ?? 'The history request failed.');
+  return response;
+}
+
+async function fetchHistoryWindow(count: number): Promise<HistoryEntry[]> {
+  if (!canUseHistoryWorker()) return loadHistoryWindowLocally(count);
+  const response = await historyRequest({ type: 'HISTORY_LIST', mode: 'window', count });
+  if (!Array.isArray(response.entries)) throw new Error('The history response was invalid.');
+  return response.entries;
+}
+
+async function fetchHistoryPage(limit: number, offset: number): Promise<HistoryEntry[]> {
+  if (!canUseHistoryWorker()) return loadHistoryPageLocally(limit, offset);
+  const response = await historyRequest({ type: 'HISTORY_LIST', mode: 'page', limit, offset });
+  if (!Array.isArray(response.entries)) throw new Error('The history response was invalid.');
+  return response.entries;
+}
+
+async function clearHistoryThroughWorker(): Promise<void> {
+  if (!canUseHistoryWorker()) return clearHistoryLocally();
+  await historyRequest({ type: 'HISTORY_CLEAR' });
+}
+
+async function removeHistoryEntryThroughWorker(identityKey: string): Promise<void> {
+  if (!canUseHistoryWorker()) return removeHistoryEntryLocally(identityKey);
+  await historyRequest({ type: 'HISTORY_REMOVE', identityKey });
+}
+
 /**
  * Right-side drawer listing previously looked-up words (newest first).
  * Clicking any word replays its saved lookup card beside the drawer.
@@ -49,7 +93,12 @@ export function HistoryOverlay({
 }: HistoryOverlayProps) {
   const [entries, setEntries] = useState<HistoryEntry[]>([]);
   const [loading, setLoading] = useState(true);
+  const [visibleCount, setVisibleCount] = useState(50);
+  const [hasMore, setHasMore] = useState(false);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [replayResult, setReplayResult] = useState<LookupResult | null>(null);
+  const [moreExamplesLoading, setMoreExamplesLoading] = useState(false);
+  const [replayError, setReplayError] = useState<string | null>(null);
   const [savedByKey, setSavedByKey] = useState<Record<string, boolean | null>>({});
   const [savingKeys, setSavingKeys] = useState<Set<string>>(() => new Set());
   const [viewport, setViewport] = useState(() => ({
@@ -59,34 +108,32 @@ export function HistoryOverlay({
 
   useEffect(() => {
     let active = true;
-    let generation = 0;
-    const initialGeneration = generation;
-    void loadHistory().then((items) => {
-      if (!active || initialGeneration !== generation) return;
-      setEntries(items);
+    const refresh = async () => {
+      const next = await fetchHistoryWindow(visibleCount);
+      if (!active) return;
+      setEntries(next);
+      setHasMore(next.length === visibleCount);
+      setLoading(false);
+      setSelectedKey((previous) => previous && next.some((entry) => historyEntryIdentity(entry) === previous) ? previous : null);
+    };
+    void refresh().catch((error: unknown) => {
+      if (!active) return;
+      console.warn('[Vocabuild] Could not load lookup history.', error);
+      setEntries([]);
       setLoading(false);
     });
-
     const onStorageChanged = (
-      changes: Record<string, chrome.storage.StorageChange>,
-      areaName: string,
+      changes: Record<string, chrome.storage.StorageChange>, areaName: string,
     ) => {
-      if (areaName !== 'local' || !(HISTORY_STORAGE_KEY in changes)) return;
-      generation += 1;
-      const next = parseHistoryEntries(changes[HISTORY_STORAGE_KEY]?.newValue);
-      setEntries(next);
-      setLoading(false);
-      setSelectedKey((prev) =>
-        prev && next.some((item) => normalizeHistoryWordKey(item.word) === prev)
-          ? prev
-          : null,
-      );
+      if (areaName !== 'local' || !(HISTORY_REVISION_KEY in changes || HISTORY_STORAGE_KEY in changes)) return;
+      if (HISTORY_STORAGE_KEY in changes && !(HISTORY_REVISION_KEY in changes)) {
+        const next = parseHistoryEntries(changes[HISTORY_STORAGE_KEY]?.newValue);
+        setEntries(next.slice(0, visibleCount));
+        setHasMore(next.length > visibleCount);
+        setLoading(false);
+      } else void refresh();
     };
-
-    const onResize = () => {
-      setViewport({ width: window.innerWidth, height: window.innerHeight });
-    };
-
+    const onResize = () => setViewport({ width: window.innerWidth, height: window.innerHeight });
     chrome.storage.onChanged.addListener(onStorageChanged);
     window.addEventListener('resize', onResize, { passive: true });
     return () => {
@@ -94,12 +141,19 @@ export function HistoryOverlay({
       chrome.storage.onChanged.removeListener(onStorageChanged);
       window.removeEventListener('resize', onResize);
     };
-  }, []);
+  }, [visibleCount]);
+
+  const handleLoadMore = async () => {
+    const next = await fetchHistoryPage(50, entries.length);
+    setEntries((current) => [...current, ...next]);
+    setVisibleCount((count) => count + next.length);
+    setHasMore(next.length === 50);
+  };
 
   const selectedEntry = useMemo(
     () =>
       selectedKey
-        ? entries.find((entry) => normalizeHistoryWordKey(entry.word) === selectedKey) ?? null
+        ? entries.find((entry) => historyEntryIdentity(entry) === selectedKey) ?? null
         : null,
     [entries, selectedKey],
   );
@@ -116,18 +170,20 @@ export function HistoryOverlay({
   }, [registerEscapeHandler, selectedKey]);
 
   const handleClear = async () => {
-    await clearHistory();
-    setEntries([]);
-    setSelectedKey(null);
+    try {
+      await clearHistoryThroughWorker();
+      setEntries([]);
+      setSelectedKey(null);
+    } catch (error) {
+      console.warn('[Vocabuild] Could not clear lookup history.', error);
+    }
   };
 
   const handleRemove = async (entry: HistoryEntry) => {
-    const key = normalizeHistoryWordKey(entry.word);
+    const key = historyEntryIdentity(entry);
     try {
-      await removeHistoryEntry(entry.word);
-      setEntries((previous) =>
-        previous.filter((item) => normalizeHistoryWordKey(item.word) !== key),
-      );
+      await removeHistoryEntryThroughWorker(key);
+      setEntries((previous) => previous.filter((item) => historyEntryIdentity(item) !== key));
       setSelectedKey((previous) => (previous === key ? null : previous));
     } catch (error) {
       console.warn('[Vocabuild] Could not remove lookup history entry.', error);
@@ -136,7 +192,7 @@ export function HistoryOverlay({
 
   const handleSave = async (entry: HistoryEntry) => {
     if (!entry.result) return;
-    const key = normalizeHistoryWordKey(entry.word);
+    const key = historyEntryIdentity(entry);
     if (savedByKey[key] || savingKeys.has(key)) return;
 
     setSavingKeys((previous) => new Set(previous).add(key));
@@ -187,6 +243,41 @@ export function HistoryOverlay({
     }
   };
 
+  useEffect(() => {
+    setReplayResult(null);
+    setReplayError(null);
+    setMoreExamplesLoading(false);
+  }, [selectedKey]);
+
+  const displayedResult = replayResult ?? selectedEntry?.result;
+
+  const handleMoreExamples = async () => {
+    if (!selectedEntry || !displayedResult || moreExamplesLoading) return;
+    setMoreExamplesLoading(true);
+    setReplayError(null);
+    try {
+      const response = (await chrome.runtime.sendMessage({
+        type: 'MORE_EXAMPLES',
+        word: selectedEntry.word,
+        sentence: '',
+        context: '',
+        targetLang: selectedEntry.targetLang,
+        sourceLanguage: selectedEntry.sourceLanguage ?? displayedResult.language,
+        result: displayedResult,
+      })) as LookupResponse | undefined;
+      if (!response?.ok) {
+        setReplayError(response?.error.message ?? 'Could not generate more examples.');
+        return;
+      }
+      const { ok: _ok, cached: _cached, ...result } = response;
+      setReplayResult(result);
+    } catch (error) {
+      setReplayError(error instanceof Error ? error.message : 'Could not generate more examples.');
+    } finally {
+      setMoreExamplesLoading(false);
+    }
+  };
+
   const drawerWidth = Math.min(DRAWER_WIDTH, Math.max(240, viewport.width));
   const cardRight =
     viewport.width >= drawerWidth + CARD_MAX_WIDTH + VIEWPORT_GAP * 2
@@ -211,14 +302,23 @@ export function HistoryOverlay({
             zIndex: 1,
           }}
         >
-          {selectedEntry.result ? (
-            <WordCard
-              data={selectedEntry.result}
-              targetLang={selectedEntry.targetLang}
-              cached={false}
-              onClose={() => setSelectedKey(null)}
-              maxHeight={cardMaxHeight}
-            />
+          {displayedResult ? (
+            <>
+              {replayError ? (
+                <Typography role="alert" color="error" variant="body2" sx={{ mb: 1 }}>
+                  {replayError}
+                </Typography>
+              ) : null}
+              <WordCard
+                data={displayedResult}
+                targetLang={selectedEntry.targetLang}
+                cached={false}
+                onMoreExamples={displayedResult.examples.length < 5 ? () => void handleMoreExamples() : undefined}
+                moreExamplesLoading={moreExamplesLoading}
+                onClose={() => setSelectedKey(null)}
+                maxHeight={cardMaxHeight}
+              />
+            </>
           ) : (
             <WordCardFrame
               word={selectedEntry.word}
@@ -337,7 +437,7 @@ export function HistoryOverlay({
           ) : (
             <List disablePadding aria-label="Looked-up words">
               {entries.map((entry) => {
-                const key = normalizeHistoryWordKey(entry.word);
+                const key = historyEntryIdentity(entry);
                 const selected = key === selectedKey;
                 return (
                   <ListItem
@@ -352,11 +452,13 @@ export function HistoryOverlay({
                           title={
                             !entry.result
                               ? 'No saved details available'
+                              : !entry.result.lexical
+                                ? 'Refresh this legacy lookup in context before saving'
                               : savedByKey[key]
                                 ? 'Saved'
                                 : 'Save word'
                           }
-                          disabled={!entry.result || savedByKey[key] === true || savingKeys.has(key)}
+                          disabled={!entry.result?.lexical || savedByKey[key] === true || savingKeys.has(key)}
                           onClick={() => void handleSave(entry)}
                           sx={{
                             color: savedByKey[key] ? 'primary.main' : 'text.secondary',
@@ -405,6 +507,7 @@ export function HistoryOverlay({
                     >
                       <ListItemText
                         primary={entry.word}
+                        secondary={`${(entry.sourceLanguage || entry.result?.language || '?').toUpperCase()} → ${entry.targetLang.toUpperCase()} · ${entry.result?.lexical?.equivalents.join(', ') || 'Legacy meaning'}`}
                         primaryTypographyProps={{
                           lang: 'nl',
                           variant: 'body2',
@@ -418,6 +521,9 @@ export function HistoryOverlay({
               })}
             </List>
           )}
+          {hasMore ? (
+            <Button fullWidth onClick={() => void handleLoadMore()}>Load more</Button>
+          ) : null}
         </Box>
 
         <Divider />

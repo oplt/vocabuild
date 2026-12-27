@@ -10,11 +10,9 @@ import {
     MenuItem,
     Select,
     Switch,
-    TextField,
     Typography,
 } from '@mui/material';
 import {
-    ArrowLeft,
     BookOpen,
     ChevronDown,
     ChevronRight,
@@ -23,9 +21,7 @@ import {
     Settings,
 } from 'lucide-react';
 
-import {getKeys} from '../lib/direct';
 import {TARGET_LANG_OPTIONS, isTargetLang, loadSettings, saveSettings} from '../lib/settings';
-import {saveUnifiedSettings} from '../lib/settings-repository';
 import type {OpenHistoryDrawerResponse, TargetLang, TestConnectionResponse} from '../lib/types';
 import {isRtlLanguage} from '../theme';
 
@@ -35,6 +31,7 @@ const PAGES = {
     vocabulary: 'dashboard.html?page=vocabulary',
     dashboard: 'dashboard.html',
     history: 'dashboard.html?page=history',
+    settings: 'dashboard.html?page=settings',
 } as const;
 
 type PopupStats = {
@@ -67,19 +64,15 @@ function openPage(path: string) {
 export function Popup() {
     const [lang, setLang] = useState<TargetLang>('en');
     const [enabled, setEnabled] = useState(true);
-    const [groq, setGroq] = useState('');
-    const [google, setGoogle] = useState('');
     const [busy, setBusy] = useState(true);
     const [result, setResult] = useState<TestConnectionResponse | null>(null);
     const [stats, setStats] = useState<PopupStats | null>(null);
-    const [view, setView] = useState<'home' | 'settings'>('home');
 
     useEffect(() => {
         let cancelled = false;
         void (async () => {
-            const [settingsResult, keysResult, statsResult] = await Promise.allSettled([
+            const [settingsResult, statsResult] = await Promise.allSettled([
                 loadSettings(),
-                getKeys(),
                 loadStats(),
             ]);
             if (cancelled) return;
@@ -87,14 +80,10 @@ export function Popup() {
                 setLang(settingsResult.value.targetLang);
                 setEnabled(settingsResult.value.enabled);
             }
-            if (keysResult.status === 'fulfilled') {
-                setGroq(keysResult.value.groq);
-                setGoogle(keysResult.value.google);
-            }
             if (statsResult.status === 'fulfilled') {
                 setStats(statsResult.value);
             }
-            if (settingsResult.status === 'rejected' || keysResult.status === 'rejected') {
+            if (settingsResult.status === 'rejected') {
                 setResult({
                     ok: false,
                     error: {
@@ -132,24 +121,6 @@ export function Popup() {
         } catch {
             setLang(previous);
             showError('Could not change language. Try again.');
-        }
-    };
-
-    const save = async () => {
-        setBusy(true);
-        setResult(null);
-        try {
-            await saveUnifiedSettings({
-                translationLanguage: lang,
-                enabled,
-                groqApiKey: groq.trim(),
-                googleApiKey: google.trim(),
-            });
-            setResult(await chrome.runtime.sendMessage({type: 'TEST_CONNECTION'}));
-        } catch {
-            showError('Could not save. Reopen and try again.');
-        } finally {
-            setBusy(false);
         }
     };
 
@@ -200,182 +171,144 @@ export function Popup() {
         >
             <Box component="header" sx={{display: 'flex', alignItems: 'center', justifyContent: 'space-between'}}>
                 <Box sx={{display: 'flex', alignItems: 'center', gap: 1.5}}>
-                    {view === 'settings' ? (
-                        <IconButton size="small" aria-label="Back" onClick={() => setView('home')}>
-                            <ArrowLeft size={18}/>
-                        </IconButton>
-                    ) : (
-                        <Box
-                            aria-hidden
-                            sx={{
-                                width: 36,
-                                height: 36,
-                                borderRadius: 2,
-                                bgcolor: 'primary.main',
-                                display: 'grid',
-                                placeItems: 'center',
-                                color: 'primary.contrastText',
-                            }}
-                        >
-                            <BookOpen size={18}/>
-                        </Box>
-                    )}
+                    <Box
+                        aria-hidden
+                        sx={{
+                            width: 36,
+                            height: 36,
+                            borderRadius: 2,
+                            bgcolor: 'primary.main',
+                            display: 'grid',
+                            placeItems: 'center',
+                            color: 'primary.contrastText',
+                        }}
+                    >
+                        <BookOpen size={18}/>
+                    </Box>
                     <Typography component="h1" sx={{fontSize: 18, fontWeight: 700}}>
-                        {view === 'settings' ? 'Settings' : 'vocabuild'}
+                        vocabuild
                     </Typography>
                 </Box>
-                {view === 'home' && (
-                    <IconButton size="small" aria-label="Settings" onClick={() => setView('settings')}>
-                        <Settings size={18}/>
-                    </IconButton>
-                )}
+                <IconButton size="small" aria-label="Settings" onClick={() => openPage(PAGES.settings)}>
+                    <Settings size={18}/>
+                </IconButton>
             </Box>
 
-            {view === 'home' ? (
-                <>
-                    <Select
-                        variant="standard"
-                        disableUnderline
-                        value={lang}
-                        disabled={busy}
-                        onChange={(e) => isTargetLang(e.target.value) && void changeLang(e.target.value)}
-                        IconComponent={(props) => <ChevronDown size={15} {...props} />}
-                        renderValue={() => `Learning ${langLabel}`}
-                        inputProps={{'aria-label': 'Learning language'}}
-                        sx={{fontSize: 15, fontWeight: 500, '& .MuiSelect-select': {py: 1}}}
-                        MenuProps={{
-                            anchorOrigin: {vertical: 'bottom', horizontal: 'right'},
-                            transformOrigin: {vertical: 'top', horizontal: 'left'},
-                            PaperProps: {
-                                sx: {
-                                    minWidth: '0 !important',
-                                    width: 'fit-content !important',
-                                    maxWidth: '150px !important',
-                                    '& .MuiList-root': {
-                                        paddingTop: 0.5,
-                                        paddingBottom: 0.5,
-                                    },
-                                    '& .MuiMenuItem-root': {
-                                        minHeight: 'auto',
-                                        py: 1,
-                                        px: 1,
-                                        fontSize: 15,
-                                        whiteSpace: 'nowrap',
-                                    },
-                                },
+            <Select
+                variant="standard"
+                disableUnderline
+                value={lang}
+                disabled={busy}
+                onChange={(e) => isTargetLang(e.target.value) && void changeLang(e.target.value)}
+                IconComponent={(props) => <ChevronDown size={15} {...props} />}
+                renderValue={() => `Learning ${langLabel}`}
+                inputProps={{'aria-label': 'Learning language'}}
+                sx={{fontSize: 15, fontWeight: 500, '& .MuiSelect-select': {py: 1}}}
+                MenuProps={{
+                    anchorOrigin: {vertical: 'bottom', horizontal: 'right'},
+                    transformOrigin: {vertical: 'top', horizontal: 'left'},
+                    PaperProps: {
+                        sx: {
+                            minWidth: '0 !important',
+                            width: 'fit-content !important',
+                            maxWidth: '150px !important',
+                            '& .MuiList-root': {
+                                paddingTop: 0.5,
+                                paddingBottom: 0.5,
                             },
-                        }}
-                    >
-                        {TARGET_LANG_OPTIONS.map((o) => (
-                            <MenuItem key={o.value} value={o.value}>{o.label}</MenuItem>
-                        ))}
-                    </Select>
+                            '& .MuiMenuItem-root': {
+                                minHeight: 'auto',
+                                py: 1,
+                                px: 1,
+                                fontSize: 15,
+                                whiteSpace: 'nowrap',
+                            },
+                        },
+                    },
+                }}
+            >
+                {TARGET_LANG_OPTIONS.map((o) => (
+                    <MenuItem key={o.value} value={o.value}>{o.label}</MenuItem>
+                ))}
+            </Select>
 
-                    <Box
-                        sx={{
-                            bgcolor: 'background.paper',
-                            border: 1,
-                            borderColor: 'divider',
-                            borderRadius: 2,
-                            p: 2,
-                            boxShadow: 1,
-                            display: 'flex',
-                            flexDirection: 'column',
-                            gap: 1,
-                        }}
-                    >
-                        <Typography variant="body2" color="text.secondary">{"Today's goal"}</Typography>
-                        <Box sx={{display: 'flex', alignItems: 'baseline', justifyContent: 'space-between'}}>
-                            <Typography sx={{fontSize: 20, fontWeight: 500}}>
-                                {stats ? `${stats.goalDone} / ${stats.goalTarget}` : '—'}
-                            </Typography>
-                            <Typography variant="body2" color="text.secondary">words</Typography>
-                        </Box>
-                        <LinearProgress
-                            variant="determinate"
-                            value={goalPercent}
-                            aria-label="Daily goal progress"
-                            sx={{height: 6, borderRadius: 1, bgcolor: 'action.hover'}}
-                        />
-                    </Box>
-
-                    <Box sx={{display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 1}}>
-                        <StatCard label="Vocabulary" value={stats ? numberFormat.format(stats.vocabularyCount) : '—'}/>
-                        <StatCard label="Due for review" value={stats ? numberFormat.format(stats.dueCount) : '—'}/>
-                    </Box>
-
-                    <Button
-                        variant="contained"
-                        size="large"
-                        disableElevation
-                        disabled={stats?.dueCount === 0}
-                        onClick={() => openPage(PAGES.review)}
-                        sx={{py: 1, fontSize: 15}}
-                    >
-                        {stats?.dueCount === 0
-                            ? 'All caught up'
-                            : `Start review${stats ? ` · ${stats.reviewMinutes} min` : ''}`}
-                    </Button>
-
-                    <Box component="nav" aria-label="Vocabuild pages" sx={{display: 'flex', flexDirection: 'column'}}>
-                        <NavRow icon={<LineChart size={15}/>} label="Learning dashboard"
-                                onClick={() => openPage(PAGES.dashboard)}/>
-                        <NavRow icon={<History size={15}/>} label="Recent lookups" onClick={() => void openHistory()}/>
-                    </Box>
-
-                    <Divider/>
-
-                    <Box sx={{display: 'flex', alignItems: 'center', justifyContent: 'space-between'}}>
-                        <Box sx={{display: 'flex', alignItems: 'center', gap: 2}}>
-                            <Box
-                                aria-hidden
-                                sx={{
-                                    width: 8,
-                                    height: 8,
-                                    borderRadius: '50%',
-                                    bgcolor: enabled ? 'success.main' : 'text.disabled'
-                                }}
-                            />
-                            <Typography variant="body2" color="text.secondary" id="enabled-label">
-                                {enabled ? 'Active on websites' : 'Paused on websites'}
-                            </Typography>
-                        </Box>
-                        <Switch
-                            color="success"
-                            checked={enabled}
-                            disabled={busy}
-                            onChange={(_, checked) => void toggleEnabled(checked)}
-                            inputProps={{'aria-labelledby': 'enabled-label'}}
-                        />
-                    </Box>
-                </>
-            ) : (
-                <>
-                    <TextField
-                        select size="small" label="Translation language" value={lang}
-                        onChange={(e) => isTargetLang(e.target.value) && setLang(e.target.value)}
-                    >
-                        {TARGET_LANG_OPTIONS.map((o) => (
-                            <MenuItem key={o.value} value={o.value}>{o.label}</MenuItem>
-                        ))}
-                    </TextField>
-                    <TextField
-                        size="small" type="password" label="Groq API key" value={groq}
-                        onChange={(e) => setGroq(e.target.value)}
-                    />
-                    <TextField
-                        size="small" type="password" label="Google Translate API key (optional)" value={google}
-                        onChange={(e) => setGoogle(e.target.value)}
-                    />
-                    <Typography variant="caption" color="text.secondary">
-                        Keys are stored only on this computer.
+            <Box
+                sx={{
+                    bgcolor: 'background.paper',
+                    border: 1,
+                    borderColor: 'divider',
+                    borderRadius: 2,
+                    p: 2,
+                    boxShadow: 1,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 1,
+                }}
+            >
+                <Typography variant="body2" color="text.secondary">{"Today's goal"}</Typography>
+                <Box sx={{display: 'flex', alignItems: 'baseline', justifyContent: 'space-between'}}>
+                    <Typography sx={{fontSize: 20, fontWeight: 500}}>
+                        {stats ? `${stats.goalDone} / ${stats.goalTarget}` : '—'}
                     </Typography>
-                    <Button variant="contained" disableElevation size="large" disabled={busy}
-                            onClick={() => void save()}>
-                        {busy ? 'Please wait…' : 'Save and test'}
-                    </Button>
-                </>
-            )}
+                    <Typography variant="body2" color="text.secondary">words</Typography>
+                </Box>
+                <LinearProgress
+                    variant="determinate"
+                    value={goalPercent}
+                    aria-label="Daily goal progress"
+                    sx={{height: 6, borderRadius: 1, bgcolor: 'action.hover'}}
+                />
+            </Box>
+
+            <Box sx={{display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 1}}>
+                <StatCard label="Vocabulary" value={stats ? numberFormat.format(stats.vocabularyCount) : '—'}/>
+                <StatCard label="Due for review" value={stats ? numberFormat.format(stats.dueCount) : '—'}/>
+            </Box>
+
+            <Button
+                variant="contained"
+                size="large"
+                disableElevation
+                disabled={stats?.dueCount === 0}
+                onClick={() => openPage(PAGES.review)}
+                sx={{py: 1, fontSize: 15}}
+            >
+                {stats?.dueCount === 0
+                    ? 'All caught up'
+                    : `Start review${stats ? ` · ${stats.reviewMinutes} min` : ''}`}
+            </Button>
+
+            <Box component="nav" aria-label="Vocabuild pages" sx={{display: 'flex', flexDirection: 'column'}}>
+                <NavRow icon={<LineChart size={15}/>} label="Learning dashboard"
+                        onClick={() => openPage(PAGES.dashboard)}/>
+                <NavRow icon={<History size={15}/>} label="Recent lookups" onClick={() => void openHistory()}/>
+            </Box>
+
+            <Divider/>
+
+            <Box sx={{display: 'flex', alignItems: 'center', justifyContent: 'space-between'}}>
+                <Box sx={{display: 'flex', alignItems: 'center', gap: 2}}>
+                    <Box
+                        aria-hidden
+                        sx={{
+                            width: 8,
+                            height: 8,
+                            borderRadius: '50%',
+                            bgcolor: enabled ? 'success.main' : 'text.disabled'
+                        }}
+                    />
+                    <Typography variant="body2" color="text.secondary" id="enabled-label">
+                        {enabled ? 'Active on websites' : 'Paused on websites'}
+                    </Typography>
+                </Box>
+                <Switch
+                    color="success"
+                    checked={enabled}
+                    disabled={busy}
+                    onChange={(_, checked) => void toggleEnabled(checked)}
+                    inputProps={{'aria-labelledby': 'enabled-label'}}
+                />
+            </Box>
 
             {result && (
                 <Alert severity={result.ok ? 'success' : 'error'} onClose={() => setResult(null)}>

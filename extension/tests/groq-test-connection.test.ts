@@ -87,17 +87,18 @@ describe('testGroqConnection', () => {
 
   it('returns ok when Groq accepts the API key', async () => {
     seedGroqKey('gsk_test_valid_key');
-    fetchMock.mockResolvedValue(makeResponse(200, { data: [] }));
+    fetchMock.mockResolvedValue(makeResponse(200, { choices: [{message: {content: 'OK'}, finish_reason: 'stop'}] }));
 
     const result = await direct.testGroqConnection();
     expect(result.ok).toBe(true);
     if (result.ok) {
       expect(result.groq_configured).toBe(true);
+      expect(result.generationValidated).toBe(true);
     }
     expect(fetchMock).toHaveBeenCalledWith(
-      'https://api.groq.com/openai/v1/models',
+      'https://api.groq.com/openai/v1/chat/completions',
       expect.objectContaining({
-        method: 'GET',
+        method: 'POST',
         headers: expect.objectContaining({
           Authorization: 'Bearer gsk_test_valid_key',
         }),
@@ -149,7 +150,7 @@ describe('testGroqConnection', () => {
     }
   });
 
-  it('returns groq_unreachable on timeout', async () => {
+  it('returns timeout on timeout', async () => {
     seedGroqKey('gsk_test_key');
     const timeoutError = new Error('The operation was aborted');
     timeoutError.name = 'TimeoutError';
@@ -158,7 +159,41 @@ describe('testGroqConnection', () => {
     const result = await direct.testGroqConnection();
     expect(result.ok).toBe(false);
     if (!result.ok) {
-      expect(result.error.code).toBe('groq_unreachable');
+      expect(result.error.code).toBe('timeout');
     }
+  });
+
+  it('explains a local 401 without claiming a missing key was rejected', async () => {
+    localData[SETTINGS_KEY] = {
+      aiProvider: 'local', aiModel: 'local-model',
+      providerBaseUrl: 'http://127.0.0.1:11434/v1',
+      providerApiKey: 'hosted-secret', localApiKey: '',
+    };
+    fetchMock.mockResolvedValue(makeResponse(401, {error: {message: 'secret response'}}));
+
+    const result = await direct.testGroqConnection();
+    expect(result).toMatchObject({
+      ok: false,
+      error: {code: 'provider_auth_failed', message: expect.stringContaining('without a key')},
+    });
+    expect(JSON.stringify(result)).not.toContain('hosted-secret');
+    expect(JSON.stringify(result)).not.toContain('secret response');
+    expect(fetchMock).toHaveBeenCalledWith('http://127.0.0.1:11434/v1/chat/completions',
+      expect.objectContaining({headers: {'Content-Type': 'application/json'}}));
+  });
+
+  it('identifies Ollama origin denial on the chat route', async () => {
+    localData[SETTINGS_KEY] = {
+      aiProvider: 'local', aiModel: 'qwen3.5:4b',
+      providerBaseUrl: 'http://127.0.0.1:11434/v1', localApiKey: '',
+    };
+    fetchMock.mockResolvedValue(makeResponse(403, {error: {message: 'forbidden origin'}}));
+
+    const result = await direct.testGroqConnection();
+    expect(result).toMatchObject({
+      ok: false,
+      error: {code: 'provider_auth_failed', message: expect.stringContaining('OLLAMA_ORIGINS')},
+    });
+    expect(JSON.stringify(result)).not.toContain('forbidden origin');
   });
 });

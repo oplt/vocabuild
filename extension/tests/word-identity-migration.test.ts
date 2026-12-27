@@ -37,9 +37,9 @@ describe('word-identity v2 and Dexie v4 migration', () => {
     expect(word.sourceTitle).toBe('Example Article');
     expect(word.language).toBe('NL');
     expect(word.targetLanguage).toBe('en');
-    expect(word.identityKey).toBe(
-      JSON.stringify([IDENTITY_KEY_VERSION, 'nl', 'en', 'lopen', 'to walk']),
-    );
+    // Unverified legacy snapshots retain their v2 identity until refreshed.
+    expect(word.identityKey).toBe(JSON.stringify(['v2', 'nl', 'en', 'lopen', 'to walk']));
+    expect(word.senseId).toBeUndefined();
 
     // Case-sensitive lemma (e.g. German nouns vs verbs)
     const lowerKey = buildWordIdentityKey({
@@ -150,6 +150,10 @@ describe('word-identity v2 and Dexie v4 migration', () => {
       scheduledDays: 7,
       elapsedDays: 3,
       lapses: 0,
+      previousWord: {
+        id: 'w_dup_high_reps', term: 'gezellig', translation: 'cozy',
+        fsrs: { due: '2026-01-03T00:00:00.000Z', reps: 4 },
+      },
     });
     legacyDb.close();
 
@@ -160,17 +164,24 @@ describe('word-identity v2 and Dexie v4 migration', () => {
     const words = await db.words.toArray();
     const byId = new Map(words.map((w) => [w.id, w]));
 
-    const expectedNlKey = JSON.stringify(['v2', 'nl', 'en', 'gezellig', 'cozy']);
-    const expectedFrKey = JSON.stringify(['v2', 'fr', 'en', 'bonjour', 'hello']);
+    const expectedNlKey = JSON.stringify(['v3', 'nl', 'en', 'gezellig', '', 'legacy:w_dup_high_reps']);
+    const expectedFrKey = JSON.stringify(['v3', 'fr', 'en', 'bonjour', '', 'legacy:w_fr']);
 
     expect(byId.get('w_dup_high_reps')?.identityKey).toBe(expectedNlKey);
     expect(byId.get('w_dup_high_reps')?.fsrs?.reps).toBe(5);
-    expect(byId.get('w_old_low_reps')?.identityKey).toBe(`${expectedNlKey}#w_old_low_reps`);
+    expect(byId.get('w_old_low_reps')?.identityKey).toBe(
+      JSON.stringify(['v3', 'nl', 'en', 'gezellig', '', 'legacy:w_old_low_reps']),
+    );
+    expect(byId.get('w_old_low_reps')?.fsrs?.due).toBe('2026-01-01T00:00:00.000Z');
     expect(byId.get('w_fr')?.identityKey).toBe(expectedFrKey);
 
     const reviews = await db.reviews.toArray();
     expect(reviews).toHaveLength(1);
     expect(reviews[0]?.wordId).toBe('w_dup_high_reps');
+    expect(reviews[0]?.previousWord).toEqual({
+      id: 'w_dup_high_reps', term: 'gezellig', translation: 'cozy',
+      fsrs: { due: '2026-01-03T00:00:00.000Z', reps: 4 },
+    });
 
     db.close();
   });

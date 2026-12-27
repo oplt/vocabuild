@@ -103,7 +103,7 @@ const nav: { id: PageId; label: string; icon: typeof LayoutGrid }[] = [
   { id: 'exercises', label: 'Exercises', icon: Dumbbell },
   { id: 'story', label: 'Daily Story', icon: Sparkles },
   { id: 'reader', label: 'Reader', icon: BookText },
-  { id: 'tutor', label: 'AI Tutor', icon: Bot },
+  { id: 'tutor', label: 'Vocabulary practice', icon: Bot },
   { id: 'analytics', label: 'Analytics', icon: ChartLine },
   { id: 'settings', label: 'Settings', icon: Settings },
 ]
@@ -364,10 +364,10 @@ export function AppShell() {
               />
             )}
             {!loading && page === 'story' && (
-              <StoryPage key={`${settings.learningLanguage}:${settings.level}`} words={words} targetLanguage={settings.learningLanguage} level={settings.level} />
+              <StoryPage key={`${settings.learningLanguage}:${settings.level}`} words={words} targetLanguage={settings.learningLanguage} level={settings.level} settings={settings} />
             )}
             {!loading && page === 'reader' && <ReaderPage words={words} onAdd={addWord} />}
-            {!loading && page === 'tutor' && <TutorPage words={words} />}
+            {!loading && page === 'tutor' && <TutorPage words={words} language={settings.learningLanguage} />}
             {!loading && !dashboardError && aggregate && reviewSummary && page === 'analytics' && (
               <AnalyticsPage
                 aggregate={aggregate}

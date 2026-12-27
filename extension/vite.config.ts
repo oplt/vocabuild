@@ -1,7 +1,7 @@
 import {crx} from '@crxjs/vite-plugin';
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
-import {defineConfig} from 'vite';
+import {defineConfig, searchForWorkspaceRoot} from 'vite';
 import {visualizer} from 'rollup-plugin-visualizer';
 
 import manifest from './manifest.config';
@@ -32,6 +32,7 @@ export default defineConfig({
         },
     },
     server: {
+        fs: { allow: [searchForWorkspaceRoot(import.meta.dirname), new URL('../shared', import.meta.url).pathname] },
         port: 5173,
         strictPort: true,
         hmr: {

@@ -10,8 +10,13 @@ const mocks = vi.hoisted(() => ({
     checkHealth: vi.fn(),
     getKeys: vi.fn(),
     lookupDirect: vi.fn(),
+    lookupMoreExamplesDirect: vi.fn(),
     testGroqConnection: vi.fn(),
     recordHistory: vi.fn(),
+    loadHistoryWindow: vi.fn(),
+    loadHistoryPage: vi.fn(),
+    clearHistory: vi.fn(),
+    removeHistoryEntry: vi.fn(),
 }))
 
 const emptyAggregate = {
@@ -47,12 +52,20 @@ vi.mock('../src/lib/api', async (importOriginal) => {
 vi.mock('../src/lib/direct', () => ({
     getKeys: mocks.getKeys,
     lookupDirect: mocks.lookupDirect,
+    lookupMoreExamplesDirect: mocks.lookupMoreExamplesDirect,
     testGroqConnection: mocks.testGroqConnection,
 }))
 
 vi.mock('../src/lib/history', async (importOriginal) => {
     const actual = await importOriginal<typeof import('../src/lib/history')>()
-    return {...actual, recordHistory: mocks.recordHistory}
+    return {
+        ...actual,
+        recordHistory: mocks.recordHistory,
+        loadHistoryWindow: mocks.loadHistoryWindow,
+        loadHistoryPage: mocks.loadHistoryPage,
+        clearHistory: mocks.clearHistory,
+        removeHistoryEntry: mocks.removeHistoryEntry,
+    }
 })
 
 vi.mock('../src/lib/settings-repository', async (importOriginal) => {
@@ -98,6 +111,8 @@ beforeEach(() => {
         translationLanguage: 'en',
         apiBaseUrl: 'http://localhost:8000',
         enabled: true,
+        sendContext: true,
+        learningLanguage: 'nl',
     })
     mocks.backfillReviewHistory.mockReset().mockResolvedValue(0)
     mocks.getReviewHistorySummary.mockReset().mockResolvedValue(emptyReviewSummary)
@@ -106,7 +121,12 @@ beforeEach(() => {
     mocks.checkHealth.mockReset()
     mocks.getKeys.mockReset()
     mocks.lookupDirect.mockReset()
+    mocks.lookupMoreExamplesDirect.mockReset()
     mocks.recordHistory.mockReset().mockResolvedValue(undefined)
+    mocks.loadHistoryWindow.mockReset().mockResolvedValue([])
+    mocks.loadHistoryPage.mockReset().mockResolvedValue([])
+    mocks.clearHistory.mockReset().mockResolvedValue(undefined)
+    mocks.removeHistoryEntry.mockReset().mockResolvedValue(undefined)
     vi.useFakeTimers()
     vi.setSystemTime(new Date(2025, 0, 10, 12, 0, 0))
     vi.stubGlobal('chrome', {
@@ -123,6 +143,11 @@ beforeEach(() => {
             },
             sync: {get: vi.fn()},
             onChanged: {addListener: vi.fn(), removeListener: vi.fn()},
+        },
+        alarms: {
+            get: vi.fn().mockResolvedValue(undefined),
+            create: vi.fn(),
+            onAlarm: {addListener: vi.fn(), removeListener: vi.fn()},
         },
     })
 })
@@ -212,31 +237,99 @@ describe('service-worker messages', () => {
         expect(mocks.testGroqConnection).toHaveBeenCalled()
         expect(mocks.checkHealth).not.toHaveBeenCalled()
     })
+
+    it('loads history through the service-worker boundary', async () => {
+        const entries = [{word: 'fortuinlijke'}]
+        mocks.loadHistoryWindow.mockResolvedValue(entries)
+        mocks.loadHistoryPage.mockResolvedValue(entries)
+        await import('../src/background/serviceWorker')
+
+        await expect(sendMessage({type: 'HISTORY_LIST', mode: 'window', count: 50}))
+            .resolves.toEqual({ok: true, entries})
+        await expect(sendMessage({type: 'HISTORY_LIST', mode: 'page', limit: 50, offset: 50}))
+            .resolves.toEqual({ok: true, entries})
+        expect(mocks.loadHistoryWindow).toHaveBeenCalledWith(50)
+        expect(mocks.loadHistoryPage).toHaveBeenCalledWith(50, 50)
+    })
+
+    it('removes and clears history through the service-worker boundary', async () => {
+        await import('../src/background/serviceWorker')
+
+        await expect(sendMessage({type: 'HISTORY_REMOVE', identityKey: 'history-v4-test'}))
+            .resolves.toEqual({ok: true})
+        await expect(sendMessage({type: 'HISTORY_CLEAR'})).resolves.toEqual({ok: true})
+        expect(mocks.removeHistoryEntry).toHaveBeenCalledWith('history-v4-test')
+        expect(mocks.clearHistory).toHaveBeenCalledOnce()
+    })
+
+    it('reports analytics as enabled when local AI diagnostics are requested', async () => {
+        mocks.loadUnifiedSettings.mockResolvedValue({analytics: true})
+        await import('../src/background/serviceWorker')
+
+        const response = await sendMessage({type: 'GET_AI_METRICS'}) as {
+            ok: boolean
+            metrics: {analyticsEnabled: boolean}
+        }
+        expect(response).toMatchObject({ok: true, metrics: {analyticsEnabled: true}})
+    })
 })
 
 describe('lookup cache identity', () => {
-    it('serializes trimmed lookup fields with context', async () => {
-        const {buildCacheKey} = await import('../src/background/serviceWorker')
+    it('produces different keys for different surrounding contexts', async () => {
+        const {lookupCacheKey} = await import('../src/lib/lookup-cache')
 
-        expect(
-            buildCacheKey('  bank  ', '  I deposited money.  ', 'en', '  financial  '),
-        ).toBe('lookup:v2:["bank","I deposited money.","en","financial"]')
-    })
+        const base = {
+            word: 'bank',
+            sentence: 'I deposited money.',
+            context: '',
+            targetLang: 'en',
+            sourceHint: '',
+            provider: 'groq',
+            model: 'openai/gpt-oss-120b',
+            contextShared: true,
+            task: 'full' as const,
+        }
+        const financial = await lookupCacheKey({...base, context: 'financial'})
+        const river = await lookupCacheKey({...base, context: 'river'})
 
-    it('uses different keys for different surrounding contexts', async () => {
-        const {buildCacheKey} = await import('../src/background/serviceWorker')
-
-        expect(
-            buildCacheKey('bank', 'I deposited money.', 'en', 'financial'),
-        ).not.toBe(buildCacheKey('bank', 'I deposited money.', 'en', 'river'))
+        expect(financial).not.toBe(river)
+        expect(financial).toMatch(/^lookup:v3:[0-9a-f]{64}$/)
     })
 
     it('does not collide when fields contain delimiters', async () => {
-        const {buildCacheKey} = await import('../src/background/serviceWorker')
+        const {lookupCacheKey} = await import('../src/lib/lookup-cache')
 
-        expect(buildCacheKey('a|b', 'c', 'en', 'ctx')).not.toBe(
-            buildCacheKey('a', 'b|c', 'en', 'ctx'),
-        )
+        const base = {
+            targetLang: 'en',
+            sourceHint: '',
+            provider: 'groq',
+            model: 'openai/gpt-oss-120b',
+            contextShared: true,
+            task: 'full' as const,
+        }
+        const a = await lookupCacheKey({...base, word: 'a|b', sentence: 'c', context: 'ctx'})
+        const b = await lookupCacheKey({...base, word: 'a', sentence: 'b|c', context: 'ctx'})
+
+        expect(a).not.toBe(b)
+    })
+
+    it('produces different keys when privacy setting changes', async () => {
+        const {lookupCacheKey} = await import('../src/lib/lookup-cache')
+
+        const base = {
+            word: 'bank',
+            sentence: 'I deposited money.',
+            context: 'financial',
+            targetLang: 'en',
+            sourceHint: '',
+            provider: 'groq',
+            model: 'openai/gpt-oss-120b',
+            task: 'full' as const,
+        }
+        const shared = await lookupCacheKey({...base, contextShared: true})
+        const private_ = await lookupCacheKey({...base, contextShared: false, sentence: '', context: ''})
+
+        expect(shared).not.toBe(private_)
     })
 
     it('does not reuse a cached sense for another context', async () => {
@@ -282,13 +375,166 @@ describe('lookup cache identity', () => {
         expect(financial).toMatchObject({ok: true, cached: false, sense_summary: 'financial'})
         expect(river).toMatchObject({ok: true, cached: false, sense_summary: 'river'})
         expect(mocks.lookupDirect).toHaveBeenCalledTimes(2)
-        expect(Object.keys(stored)).toContain(
-            'lookup:v2:["bank","I deposited money.","en","financial"]',
-        )
-        expect(Object.keys(stored)).toContain(
-            'lookup:v2:["bank","I deposited money.","en","river"]',
-        )
+        // Different contexts produce different cache entries (hashed keys).
+        const cacheKeys = Object.keys(stored).filter((k) => k.startsWith('lookup:v3:'))
+        expect(cacheKeys).toHaveLength(2)
         expect(stored['vocabuild:lookup-cache-index']).toBeDefined()
+    })
+
+    it('isolates more-example cache entries by base lexical sense', async () => {
+        const stored: Record<string, unknown> = {}
+        mocks.storageGet.mockImplementation(async (key: string) => ({ [key]: stored[key] }))
+        mocks.storageSet.mockImplementation(async (items: Record<string, unknown>) => {
+            Object.assign(stored, items)
+        })
+        const baseFor = (definition: string) => ({
+            word: 'bank',
+            language: 'en',
+            senseId: definition,
+            lexical: {
+                lemma: 'bank', unit: 'bank', unitKind: 'word', partOfSpeech: 'noun',
+                definition, equivalents: [definition], candidateId: null,
+                provenance: 'ai-generated',
+            },
+            meanings: [{ part_of_speech: 'noun', definition, source: 'Groq' }],
+            examples: [
+                { sentence: `${definition} first`, translation: `${definition} first translation` },
+                { sentence: `${definition} second`, translation: `${definition} second translation` },
+            ],
+            sense_summary: definition,
+        })
+        mocks.lookupMoreExamplesDirect.mockImplementation(async (_payload, base) => ({
+            ok: true as const,
+            data: Array.from({ length: 3 }, (_, index) => ({
+                sentence: `${base.lexical?.definition} extra ${index}`,
+                translation: `extra ${index}`,
+            })),
+        }))
+        await import('../src/background/serviceWorker')
+
+        const message = {
+            type: 'MORE_EXAMPLES', word: 'bank', sentence: '', context: '', targetLang: 'en',
+            sourceLanguage: 'de',
+        }
+        const sofa = await sendMessage({ ...message, result: baseFor('sofa') }) as {
+            ok: boolean
+            lexical: { definition: string }
+            examples: Array<{ sentence: string }>
+        }
+        const financial = await sendMessage({ ...message, result: baseFor('financial') }) as {
+            ok: boolean
+            lexical: { definition: string }
+            examples: Array<{ sentence: string }>
+        }
+
+        expect(sofa.lexical.definition).toBe('sofa')
+        expect(financial.lexical.definition).toBe('financial')
+        expect(financial.examples[0]?.sentence).toContain('financial')
+        expect(mocks.lookupMoreExamplesDirect).toHaveBeenCalledTimes(2)
+        expect(mocks.lookupMoreExamplesDirect.mock.calls[0]?.[0]).toMatchObject({
+            sourceLanguageHint: 'de',
+        })
+    })
+
+    it('strips sentence and context from provider payload when sendContext is false', async () => {
+        mocks.loadUnifiedSettings.mockResolvedValue({
+            dailyGoal: 2,
+            translationLanguage: 'en',
+            apiBaseUrl: 'http://localhost:8000',
+            enabled: true,
+            sendContext: false,
+            learningLanguage: 'nl',
+        })
+        mocks.storageGet.mockResolvedValue({})
+        mocks.lookupDirect.mockResolvedValue({
+            ok: true,
+            data: {
+                word: 'bank',
+                language: 'en',
+                meanings: [],
+                examples: [{ sentence: 'Bank.', translation: 'Bank.' }],
+                sense_summary: 'test',
+            },
+        })
+        await import('../src/background/serviceWorker')
+
+        await sendMessage({
+            type: 'LOOKUP',
+            word: 'bank',
+            sentence: 'I deposited money.',
+            context: 'financial district',
+            targetLang: 'en',
+        })
+
+        expect(mocks.lookupDirect).toHaveBeenCalledWith({
+            word: 'bank',
+            sentence: '',
+            context: '',
+            target_lang: 'en',
+            sourceLanguageHint: 'nl',
+        })
+    })
+
+    it('preserves sentence and context in provider payload when sendContext is true', async () => {
+        mocks.loadUnifiedSettings.mockResolvedValue({
+            dailyGoal: 2,
+            translationLanguage: 'en',
+            apiBaseUrl: 'http://localhost:8000',
+            enabled: true,
+            sendContext: true,
+            learningLanguage: 'nl',
+        })
+        mocks.storageGet.mockResolvedValue({})
+        mocks.lookupDirect.mockResolvedValue({
+            ok: true,
+            data: {
+                word: 'bank',
+                language: 'en',
+                meanings: [],
+                examples: [{ sentence: 'Bank.', translation: 'Bank.' }],
+                sense_summary: 'test',
+            },
+        })
+        await import('../src/background/serviceWorker')
+
+        await sendMessage({
+            type: 'LOOKUP',
+            word: 'bank',
+            sentence: 'I deposited money.',
+            context: 'financial district',
+            targetLang: 'en',
+        })
+
+        expect(mocks.lookupDirect).toHaveBeenCalledWith({
+            word: 'bank',
+            sentence: 'I deposited money.',
+            context: 'financial district',
+            target_lang: 'en',
+        })
+    })
+
+    it('allows word-only lookup messages', async () => {
+        mocks.storageGet.mockResolvedValue({})
+        mocks.lookupDirect.mockResolvedValue({
+            ok: true,
+            data: {
+                word: 'bank',
+                language: 'en',
+                meanings: [],
+                examples: [{ sentence: 'Bank.', translation: 'Bank.' }],
+                sense_summary: 'test',
+            },
+        })
+        await import('../src/background/serviceWorker')
+
+        const response = await sendMessage({
+            type: 'LOOKUP',
+            word: 'bank',
+            targetLang: 'en',
+        })
+
+        expect(response).toMatchObject({ ok: true })
+        expect(mocks.lookupDirect).toHaveBeenCalled()
     })
 
     it('returns lookup result even when chrome.storage.local.set throws a quota error', async () => {
@@ -320,8 +566,8 @@ describe('lookup cache identity', () => {
     it('prunes only expired cache keys via the index without deleting settings or vocabulary', async () => {
         const stored: Record<string, unknown> = {
             'vocabuild:lookup-cache-index': {
-                'lookup:v2:expired': { expiresAt: Date.now() - 1000, lastAccessedAt: 1, bytes: 10 },
-                'lookup:v2:fresh': { expiresAt: Date.now() + 60_000, lastAccessedAt: 2, bytes: 10 },
+                'lookup:v3:expired': { expiresAt: Date.now() - 1000, lastAccessedAt: 1, bytes: 10 },
+                'lookup:v3:fresh': { expiresAt: Date.now() + 60_000, lastAccessedAt: 2, bytes: 10 },
             },
             'vocabuild:settings': { targetLang: 'en' },
         }
@@ -331,11 +577,10 @@ describe('lookup cache identity', () => {
         })
         const removeSpy = vi.spyOn(chrome.storage.local, 'remove').mockResolvedValue(undefined)
 
-        const { pruneExpiredCache } = await import('../src/background/serviceWorker')
-        await pruneExpiredCache()
+        const { pruneExpiredLookupCache } = await import('../src/lib/lookup-cache')
+        await pruneExpiredLookupCache()
 
-        expect(mocks.storageGet).not.toHaveBeenCalledWith(null)
-        expect(removeSpy).toHaveBeenCalledWith(['lookup:v2:expired'])
+        expect(removeSpy).toHaveBeenCalledWith(['lookup:v3:expired'])
         expect(stored['vocabuild:settings']).toEqual({ targetLang: 'en' })
     })
 })

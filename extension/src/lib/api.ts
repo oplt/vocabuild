@@ -23,6 +23,10 @@ const KNOWN_ERROR_CODES: ReadonlySet<string> = new Set<BackendErrorCode>([
   'groq_not_configured',
   'groq_auth_failed',
   'groq_unreachable',
+  'provider_not_configured',
+  'provider_auth_failed',
+  'provider_unreachable',
+  'provider_unsupported',
   'generation_failed',
   'invalid_request',
   'bad_response',
@@ -99,6 +103,18 @@ export function isLookupResult(value: unknown): value is LookupResult {
   ) {
     return false;
   }
+  if (value.lexical !== undefined && value.lexical !== null) {
+    const lexical = value.lexical;
+    if (!isRecord(lexical) ||
+      typeof lexical.lemma !== 'string' || typeof lexical.unit !== 'string' ||
+      typeof lexical.partOfSpeech !== 'string' || typeof lexical.definition !== 'string' ||
+      !isStringArray(lexical.equivalents) ||
+      !['word', 'selected_phrase', 'fixed_expression', 'separable_verb'].includes(String(lexical.unitKind)) ||
+      !['dictionary-grounded', 'ai-generated'].includes(String(lexical.provenance)) ||
+      (lexical.candidateId !== null && typeof lexical.candidateId !== 'string')) return false;
+  }
+  if (value.senseNote !== undefined && typeof value.senseNote !== 'string') return false;
+  if (value.senseId !== undefined && typeof value.senseId !== 'string') return false;
   if (
     value.entry !== undefined &&
     value.entry !== null &&

@@ -63,6 +63,7 @@ function ContentScript({
 }: ContentScriptProps) {
   const [status, setStatus] = useState<LookupStatus>({ phase: 'loading' });
   const [retrying, setRetrying] = useState(false);
+  const [moreExamplesLoading, setMoreExamplesLoading] = useState(false);
   const [isWordSaved, setIsWordSaved] = useState(false);
   const [layout, setLayout] = useState<CardLayout>(() =>
     computeCardLayout(initialAnchor, 0, window.innerWidth, window.innerHeight),
@@ -130,6 +131,7 @@ function ContentScript({
   const performLookup = useCallback(
     async (targetLang: TargetLang): Promise<void> => {
       const requestId = ++requestSeq.current;
+      setMoreExamplesLoading(false);
       const message: LookupMessage = {
         type: 'LOOKUP',
         word,
@@ -152,7 +154,10 @@ function ContentScript({
         setStatus({
           phase: 'error',
           targetLang,
-          error: { code: 'unknown', message: messageText },
+          error: {
+            code: /Extension context invalidated/i.test(detail) ? 'extension_reloaded' : 'unknown',
+            message: messageText,
+          },
         });
         setRetrying(false);
         return;
@@ -174,18 +179,12 @@ function ContentScript({
       }
 
       if (response.ok) {
+        const { ok: _ok, cached, ...data } = response;
         setStatus({
           phase: 'success',
           targetLang,
-          cached: response.cached,
-          data: {
-            word: response.word,
-            language: response.language,
-            meanings: response.meanings,
-            examples: response.examples,
-            sense_summary: response.sense_summary,
-            ...(response.entry ? { entry: response.entry } : {}),
-          },
+          cached,
+          data,
         });
       } else {
         setStatus({
@@ -201,6 +200,43 @@ function ContentScript({
     },
     [word, sentence, context],
   );
+
+  const handleMoreExamples = useCallback(async () => {
+    if (moreExamplesLoading || status.phase !== 'success') return;
+    const targetLang = status.targetLang;
+    setMoreExamplesLoading(true);
+    try {
+      const response = (await chrome.runtime.sendMessage({
+        type: 'MORE_EXAMPLES',
+        word,
+        sentence,
+        context,
+        targetLang,
+      })) as LookupResponse | undefined;
+      if (!mountedRef.current) return;
+      if (!response) {
+        throw new Error('The extension returned no additional-examples response.');
+      }
+      if (response.ok) {
+        const { ok: _ok, cached, ...data } = response;
+        setStatus({ phase: 'success', data, cached, targetLang });
+      } else {
+        setStatus({ phase: 'error', error: response.error, targetLang });
+      }
+    } catch (error) {
+      if (!mountedRef.current) return;
+      setStatus({
+        phase: 'error',
+        targetLang,
+        error: {
+          code: 'unknown',
+          message: error instanceof Error ? error.message : 'Could not generate more examples.',
+        },
+      });
+    } finally {
+      if (mountedRef.current) setMoreExamplesLoading(false);
+    }
+  }, [context, sentence, moreExamplesLoading, status, word]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -221,6 +257,10 @@ function ContentScript({
   }, [performLookup]);
 
   const handleRetry = () => {
+    if (status.phase === 'error' && status.error.code === 'extension_reloaded') {
+      window.location.reload();
+      return;
+    }
     if (retrying) return;
     setRetrying(true);
     void (async () => {
@@ -313,6 +353,8 @@ function ContentScript({
         cached={status.cached}
         saved={isWordSaved}
         onToggleSave={() => void handleToggleSave()}
+        onMoreExamples={status.data.examples.length < 5 ? () => void handleMoreExamples() : undefined}
+        moreExamplesLoading={moreExamplesLoading}
         onClose={onClose}
         cardRef={cardRef}
         maxHeight={layout.maxHeight}
@@ -403,7 +445,9 @@ function ensureEnabledState(): Promise<void> {
       .catch((error: unknown) => {
         // Keep the last known state, but allow the next selection to retry.
         if (generation === enabledSettingsGeneration) {
-          console.warn('[Vocabuild] Could not refresh lookup settings.', error);
+          if (!(error instanceof Error && /Extension context invalidated/i.test(error.message))) {
+            console.warn('[Vocabuild] Could not refresh lookup settings.', error);
+          }
         }
       })
       .finally(() => {

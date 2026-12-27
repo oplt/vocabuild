@@ -1,9 +1,42 @@
 import { isLookupResult } from '../lib/api';
-import { lookupDirect, testGroqConnection } from '../lib/direct';
+import { aiMetrics } from '../lib/ai-metrics';
+import {
+  lookupDirect,
+  lookupMoreExamplesDirect,
+  testGroqConnection,
+} from '../lib/direct';
+import { providerLookupInput } from '../lib/lookup-policy';
+import {
+  createSingleFlight,
+  lookupCacheKey,
+  migrateLegacyLookupCache,
+  pruneExpiredLookupCache,
+  readLookupCache,
+  writeLookupCache,
+  type LookupCacheIdentity,
+} from '../lib/lookup-cache';
+import { orchestrateLookup, OrchestratorError } from '../lib/lookup-orchestrator';
 import { REVIEW_LOGS_STORAGE_KEY, type FSRSReviewLogEntry } from '../lib/fsrs';
-import { recordHistory } from '../lib/history';
-import { isTargetLang, loadSettings } from '../lib/settings';
-import { loadUnifiedSettings } from '../lib/settings-repository';
+import {
+  clearHistory,
+  loadHistoryPage,
+  loadHistoryWindow,
+  recordHistory,
+  removeHistoryEntry,
+} from '../lib/history';
+import { resolveSenseId } from '../lib/word-identity';
+import { isTargetLang } from '../lib/settings';
+import {
+  loadUnifiedSettings,
+  normalizeUnifiedSettings,
+  type UnifiedSettings,
+} from '../lib/settings-repository';
+import {
+  AIConfigError,
+  exampleCountForMode,
+  providerCacheIdentity,
+  resolveAIProviderConfig,
+} from '../lib/ai-policy';
 import {
   backfillReviewHistory,
   getReviewHistorySummary,
@@ -21,6 +54,7 @@ import {
 } from '../lib/vocab-storage';
 import type {
   LookupErrorPayload,
+  LookupRequestPayload,
   LookupResponse,
   LookupResult,
   LookupSuccessResponse,
@@ -30,163 +64,13 @@ import type {
   TestConnectionResponse,
 } from '../lib/types';
 
-const CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
-const CACHE_INDEX_KEY = 'vocabuild:lookup-cache-index';
-const CACHE_MAX_ENTRIES = 200;
-const CACHE_MAX_BYTES = 2 * 1024 * 1024;
-const CACHE_PRUNE_ALARM = 'vocabuild-cache-prune';
-
-interface CacheIndexEntry {
-  expiresAt: number;
-  lastAccessedAt: number;
-  bytes: number;
-}
-
-type CacheIndex = Record<string, CacheIndexEntry>;
-
-async function readCacheIndex(): Promise<CacheIndex> {
-  const stored = await chrome.storage.local.get(CACHE_INDEX_KEY);
-  const raw = stored[CACHE_INDEX_KEY];
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
-  return { ...(raw as CacheIndex) };
-}
 const MAX_WORD_LENGTH = 80;
 const MAX_SENTENCE_LENGTH = 2000;
 const MAX_CONTEXT_LENGTH = 3000;
-
-interface CacheEntry {
-  data: LookupResult;
-  cachedAt: number;
-  expiresAt: number;
-}
+const CACHE_PRUNE_ALARM = 'vocabuild-cache-prune';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function isCacheEntry(value: unknown): value is CacheEntry {
-  return (
-    isRecord(value) &&
-    typeof value.cachedAt === 'number' &&
-    typeof value.expiresAt === 'number' &&
-    isLookupResult(value.data)
-  );
-}
-
-/**
- * Serialize the complete lookup identity so delimiters in user text cannot
- * make distinct lookups share a cache entry.
- */
-export function buildCacheKey(
-  word: string,
-  sentence: string,
-  targetLang: TargetLang,
-  context = '',
-): string {
-  return `lookup:v2:${JSON.stringify([word.trim(), sentence.trim(), targetLang, context.trim()])}`;
-}
-
-async function readCache(key: string): Promise<LookupResult | null> {
-  try {
-    const stored = await chrome.storage.local.get(key);
-    const entry: unknown = stored[key];
-    if (entry === undefined) return null;
-
-    if (!isCacheEntry(entry)) {
-      await chrome.storage.local.remove(key);
-      return null;
-    }
-
-    if (entry.expiresAt <= Date.now()) {
-      await chrome.storage.local.remove(key);
-      const index = await readCacheIndex();
-      if (key in index) {
-        delete index[key];
-        await chrome.storage.local.set({ [CACHE_INDEX_KEY]: index });
-      }
-      return null;
-    }
-
-    const index = await readCacheIndex();
-    if (index[key]) {
-      index[key] = { ...index[key], lastAccessedAt: Date.now() };
-      await chrome.storage.local.set({ [CACHE_INDEX_KEY]: index });
-    }
-
-    return entry.data;
-  } catch (error) {
-    console.warn('[Vocabuild] Could not read the lookup cache.', error);
-    return null;
-  }
-}
-
-async function writeCache(key: string, data: LookupResult): Promise<void> {
-  const cachedAt = Date.now();
-  const entry: CacheEntry = {
-    data,
-    cachedAt,
-    expiresAt: cachedAt + CACHE_TTL_MS,
-  };
-  const bytes = new TextEncoder().encode(JSON.stringify(entry)).length;
-
-  try {
-    const index = await readCacheIndex();
-    const expiredKeys: string[] = [];
-    for (const [k, meta] of Object.entries(index)) {
-      if (meta.expiresAt <= cachedAt) {
-        expiredKeys.push(k);
-        delete index[k];
-      }
-    }
-
-    index[key] = { expiresAt: entry.expiresAt, lastAccessedAt: cachedAt, bytes };
-
-    const active = Object.entries(index).sort(
-      (a, b) => a[1].lastAccessedAt - b[1].lastAccessedAt,
-    );
-    let totalBytes = active.reduce((sum, [, meta]) => sum + meta.bytes, 0);
-    const evictedKeys: string[] = [...expiredKeys];
-
-    while (
-      active.length > 1 &&
-      (active.length > CACHE_MAX_ENTRIES || totalBytes > CACHE_MAX_BYTES)
-    ) {
-      const [evictKey, evictMeta] = active.shift()!;
-      if (evictKey === key) {
-        active.push([evictKey, evictMeta]);
-        break;
-      }
-      delete index[evictKey];
-      totalBytes -= evictMeta.bytes;
-      evictedKeys.push(evictKey);
-    }
-
-    if (evictedKeys.length > 0) {
-      await chrome.storage.local.remove(evictedKeys);
-    }
-    await chrome.storage.local.set({ [key]: entry, [CACHE_INDEX_KEY]: index });
-  } catch (error) {
-    // A full/disabled storage area must never break a successful lookup.
-    console.warn('[Vocabuild] Could not write the lookup cache.', error);
-  }
-}
-
-export async function pruneExpiredCache(): Promise<void> {
-  try {
-    const index = await readCacheIndex();
-    const now = Date.now();
-    const expiredKeys = Object.entries(index)
-      .filter(([, meta]) => meta.expiresAt <= now)
-      .map(([key]) => key);
-
-    if (expiredKeys.length > 0) {
-      for (const key of expiredKeys) delete index[key];
-      await chrome.storage.local.remove(expiredKeys);
-      await chrome.storage.local.set({ [CACHE_INDEX_KEY]: index });
-    }
-  } catch (error) {
-    console.warn('[Vocabuild] Could not prune the lookup cache.', error);
-  }
 }
 
 function failure(
@@ -201,6 +85,7 @@ interface ParsedLookupMessage {
   sentence: string;
   context: string;
   targetLang: TargetLang | undefined;
+  sourceLanguageHint?: string;
 }
 
 function parseLookupMessage(message: Record<string, unknown>): ParsedLookupMessage | null {
@@ -208,8 +93,16 @@ function parseLookupMessage(message: Record<string, unknown>): ParsedLookupMessa
   const sentence = typeof message.sentence === 'string' ? message.sentence.trim() : '';
   const context = typeof message.context === 'string' ? message.context.trim() : '';
   const rawTargetLang: unknown = message.targetLang;
+  const sourceLanguageHint =
+    typeof message.sourceLanguage === 'string'
+      ? message.sourceLanguage.trim()
+      : typeof message.sourceLanguageHint === 'string'
+        ? message.sourceLanguageHint.trim()
+        : '';
 
-  if (!word || !sentence) return null;
+  // Word-only requests are allowed: when sendContext is off, the worker
+  // sanitizes sentence/context to empty before the provider call.
+  if (!word) return null;
   if (rawTargetLang !== undefined && !isTargetLang(rawTargetLang)) return null;
 
   return {
@@ -217,66 +110,203 @@ function parseLookupMessage(message: Record<string, unknown>): ParsedLookupMessa
     sentence: sentence.slice(0, MAX_SENTENCE_LENGTH),
     context: context.slice(0, MAX_CONTEXT_LENGTH),
     targetLang: rawTargetLang,
+    ...(sourceLanguageHint ? { sourceLanguageHint: sourceLanguageHint.slice(0, 16) } : {}),
   };
 }
 
-// Identical lookups that overlap share one backend (and Groq) call.
-const inFlight = new Map<string, ReturnType<typeof lookupDirect>>();
+interface PreparedLookup {
+  unified: UnifiedSettings;
+  targetLang: TargetLang;
+  providerPayload: LookupRequestPayload;
+  config: ReturnType<typeof resolveAIProviderConfig>;
+  exampleCount: 2 | 5;
+}
 
-async function handleLookup(message: Record<string, unknown>): Promise<LookupResponse> {
+async function prepareLookup(
+  message: Record<string, unknown>,
+  mode: 'lookup' | 'more-examples',
+): Promise<PreparedLookup | null> {
   const parsed = parseLookupMessage(message);
-  if (!parsed) {
-    return failure('invalid_request', 'The lookup message was missing a word, sentence, or language.');
-  }
-
-  const settings = await loadSettings();
-  const targetLang = parsed.targetLang ?? settings.targetLang;
-
-  const cacheKey = buildCacheKey(parsed.word, parsed.sentence, targetLang, parsed.context);
-  const cached = await readCache(cacheKey);
-  if (cached) {
-    await recordHistory(parsed.word, targetLang, cached).catch((error: unknown) => {
-      console.warn('[Vocabuild] Could not record cached lookup history.', error);
-    });
-    return { ...cached, ok: true, cached: true };
-  }
-
-  let pending = inFlight.get(cacheKey);
-  if (!pending) {
-    pending = lookupDirect({
+  if (!parsed) return null;
+  const unified = normalizeUnifiedSettings(await loadUnifiedSettings());
+  const targetLang = parsed.targetLang ?? unified.translationLanguage;
+  const config = resolveAIProviderConfig(unified, { requireApiKey: false });
+  const exampleCount = mode === 'more-examples' ? 2 : exampleCountForMode(unified.fastMode);
+  const rawPayload: LookupRequestPayload = {
     word: parsed.word,
     sentence: parsed.sentence,
     context: parsed.context,
-      target_lang: targetLang,
-    }).finally(() => inFlight.delete(cacheKey));
-    inFlight.set(cacheKey, pending);
-  }
-  const result = await pending;
-
-  if (!result.ok) {
-    return { ok: false, error: result.error };
-  }
-
-  const sideEffects = await Promise.allSettled([
-    writeCache(cacheKey, result.data),
-    recordHistory(parsed.word, targetLang, result.data),
-  ]);
-  for (const sideEffect of sideEffects) {
-    if (sideEffect.status === 'rejected') {
-      console.warn('[Vocabuild] Could not finish lookup side effects.', sideEffect.reason);
-    }
-  }
-
-  const response: LookupSuccessResponse = {
-    ...result.data,
-    ok: true,
-    cached: false,
+    target_lang: targetLang,
+    ...(exampleCount === 2 ? { exampleCount } : {}),
   };
-  return response;
+  const providerPayload = providerLookupInput(rawPayload, unified);
+  if (!providerPayload.sentence && !providerPayload.context) {
+    providerPayload.sourceLanguageHint = parsed.sourceLanguageHint ?? unified.learningLanguage;
+  } else if (parsed.sourceLanguageHint) {
+    providerPayload.sourceLanguageHint = parsed.sourceLanguageHint;
+  }
+  return { unified, targetLang, providerPayload, config, exampleCount };
+}
+
+function lookupIdentity(
+  prepared: PreparedLookup,
+  task: LookupCacheIdentity['task'],
+  exampleCount: 2 | 5,
+): LookupCacheIdentity {
+  const { providerPayload, config, unified, targetLang } = prepared;
+  return {
+    word: providerPayload.word,
+    sentence: providerPayload.sentence,
+    context: providerPayload.context,
+    targetLang,
+    sourceHint: providerPayload.sourceLanguageHint ?? '',
+    provider: config.provider,
+    model: config.model,
+    endpointIdentity: providerCacheIdentity(config),
+    generationSettings: task === 'examples' ? 'examples:2048:low' : 'lookup:2048-3072:low',
+    contextShared: unified.sendContext,
+    task,
+    exampleCount,
+  };
+}
+
+function configErrorResponse(error: unknown): LookupResponse | null {
+  if (!(error instanceof AIConfigError)) return null;
+  if (error.code === 'provider_unsupported') return failure('provider_unsupported', error.message);
+  if (error.code === 'not_configured') return failure('groq_not_configured', error.message);
+  return failure('invalid_request', error.message);
+}
+
+function orchestratorErrorResponse(error: unknown): LookupResponse | null {
+  if (error instanceof OrchestratorError) {
+    return failure(error.code as LookupErrorPayload['code'], error.message);
+  }
+  return null;
+}
+
+async function handleLookup(message: Record<string, unknown>): Promise<LookupResponse> {
+  try {
+    const prepared = await prepareLookup(message, 'lookup');
+    if (!prepared) {
+      return failure('invalid_request', 'The lookup message was missing a word or language.');
+    }
+    const identity = lookupIdentity(
+      prepared,
+      prepared.unified.fastMode ? 'core' : 'full',
+      prepared.exampleCount,
+    );
+    const orchestrated = await orchestrateLookup(identity, prepared.providerPayload, {
+      generate: lookupDirect,
+      recordHistory,
+      provider: prepared.config.provider,
+      model: prepared.config.model,
+    });
+    return {
+      ...orchestrated.result,
+      ok: true,
+      cached: orchestrated.cached,
+    } satisfies LookupSuccessResponse;
+  } catch (error) {
+    const response = configErrorResponse(error) ?? orchestratorErrorResponse(error);
+    if (response) return response;
+    throw error;
+  }
+}
+
+const moreExamplesBaseFlight = createSingleFlight<LookupResult>();
+
+async function handleMoreExamples(message: Record<string, unknown>): Promise<LookupResponse> {
+  try {
+    const prepared = await prepareLookup(message, 'more-examples');
+    if (!prepared) {
+      return failure('invalid_request', 'The lookup message was missing a word or language.');
+    }
+    const baseIdentity = lookupIdentity(prepared, 'core', 2);
+    const baseKey = await lookupCacheKey(baseIdentity);
+    const suppliedBase = isLookupResult(message.result) ? message.result : undefined;
+    const base = suppliedBase ?? (await moreExamplesBaseFlight(baseKey, async () => {
+      const cached = await readLookupCache(baseKey);
+      if (cached) return cached.data;
+      const core = await lookupDirect({ ...prepared.providerPayload, exampleCount: 2 });
+      if (!core.ok) throw new OrchestratorError(core.error.code, core.error.message);
+      await writeLookupCache(baseKey, core.data, prepared.targetLang);
+      return core.data;
+    }));
+    const examplesIdentity: LookupCacheIdentity = {
+      ...lookupIdentity(prepared, 'examples', 5),
+      baseSenseId: resolveSenseId(base),
+      baseExampleSentences: base.examples.map((example) => example.sentence),
+    };
+    const orchestrated = await orchestrateLookup(examplesIdentity, prepared.providerPayload, {
+      generate: async (payload) => {
+        if (base.examples.length === 5) return { ok: true as const, data: base };
+        const additional = await lookupMoreExamplesDirect(payload, base, prepared.config);
+        if (!additional.ok) return { ok: false as const, error: additional.error };
+        const examples = [...base.examples, ...additional.data];
+        if (examples.length !== 5) {
+          return {
+            ok: false as const,
+            error: { code: 'bad_response' as const, message: 'Could not complete five examples.' },
+          };
+        }
+        return { ok: true as const, data: { ...base, examples } };
+      },
+      recordHistory,
+      provider: prepared.config.provider,
+      model: prepared.config.model,
+    });
+    return {
+      ...orchestrated.result,
+      ok: true,
+      cached: orchestrated.cached,
+    } satisfies LookupSuccessResponse;
+  } catch (error) {
+    const response = configErrorResponse(error) ?? orchestratorErrorResponse(error);
+    if (response) return response;
+    throw error;
+  }
 }
 
 async function handleTestConnection(): Promise<TestConnectionResponse> {
   return testGroqConnection();
+}
+
+function historyNumber(value: unknown, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+}
+
+async function handleHistoryList(message: Record<string, unknown>) {
+  try {
+    const entries = message.mode === 'page'
+      ? await loadHistoryPage(
+          historyNumber(message.limit, 50),
+          historyNumber(message.offset, 0),
+        )
+      : await loadHistoryWindow(historyNumber(message.count, 50));
+    return { ok: true as const, entries };
+  } catch {
+    return { ok: false as const, error: 'Could not read lookup history.' };
+  }
+}
+
+async function handleHistoryRemove(message: Record<string, unknown>) {
+  const identityKey = typeof message.identityKey === 'string' ? message.identityKey.trim() : '';
+  if (!identityKey) return { ok: false as const, error: 'Missing history identity.' };
+  try {
+    await removeHistoryEntry(identityKey);
+    return { ok: true as const };
+  } catch {
+    return { ok: false as const, error: 'Could not remove lookup history entry.' };
+  }
+}
+
+async function handleHistoryClear() {
+  try {
+    await clearHistory();
+    return { ok: true as const };
+  } catch {
+    return { ok: false as const, error: 'Could not clear lookup history.' };
+  }
 }
 
 async function handleOpenHistoryDrawer(): Promise<OpenHistoryDrawerResponse> {
@@ -370,11 +400,18 @@ async function handleSpeak(message: Record<string, unknown>): Promise<SpeakRespo
     return { ok: false, error: 'There is no text to pronounce.' };
   }
 
+  const settings = await loadUnifiedSettings();
+  const requestedRate = typeof message.rate === 'number' && Number.isFinite(message.rate)
+    ? message.rate
+    : settings.pronunciationRate;
+  const rate = Math.min(2, Math.max(0.5, requestedRate || 1));
+
   await ensureOffscreenDocument();
   const response = (await chrome.runtime.sendMessage({
     type: 'OFFSCREEN_SPEAK',
     text,
     lang,
+    rate,
   })) as SpeakResponse | undefined;
 
   if (!response) {
@@ -393,6 +430,17 @@ async function handleStopSpeak(): Promise<SpeakResponse> {
   })) as SpeakResponse | undefined;
 
   return response ?? { ok: true };
+}
+
+async function handleGetAIMetrics() {
+  const settings = await loadUnifiedSettings();
+  const analyticsEnabled = Boolean(settings.analytics);
+  aiMetrics.setAnalyticsEnabled(analyticsEnabled);
+  if (!analyticsEnabled) {
+    return { ok: false as const, error: 'Local AI diagnostics are disabled.' };
+  }
+  // Snapshot contains aggregate counters/timings only, never prompts or keys.
+  return { ok: true as const, metrics: aiMetrics.snapshot() };
 }
 
 async function handleGetStats() {
@@ -484,6 +532,18 @@ chrome.runtime.onMessage.addListener(
       return true;
     }
 
+    if (message.type === 'MORE_EXAMPLES') {
+      void handleMoreExamples(message)
+        .then((response) => sendResponse(response))
+        .catch((error: unknown) => {
+          console.error('[Vocabuild] Unexpected additional-examples error.', error);
+          sendResponse(
+            failure('unknown', 'Unexpected extension error while generating more examples.'),
+          );
+        });
+      return true;
+    }
+
     if (message.type === 'TEST_CONNECTION') {
       void handleTestConnection()
         .then((response) => sendResponse(response))
@@ -497,6 +557,27 @@ chrome.runtime.onMessage.addListener(
             },
           } satisfies TestConnectionResponse);
         });
+      return true;
+    }
+
+    if (message.type === 'HISTORY_LIST') {
+      void handleHistoryList(message)
+        .then((response) => sendResponse(response))
+        .catch(() => sendResponse({ ok: false, error: 'Could not read lookup history.' }));
+      return true;
+    }
+
+    if (message.type === 'HISTORY_REMOVE') {
+      void handleHistoryRemove(message)
+        .then((response) => sendResponse(response))
+        .catch(() => sendResponse({ ok: false, error: 'Could not remove lookup history entry.' }));
+      return true;
+    }
+
+    if (message.type === 'HISTORY_CLEAR') {
+      void handleHistoryClear()
+        .then((response) => sendResponse(response))
+        .catch(() => sendResponse({ ok: false, error: 'Could not clear lookup history.' }));
       return true;
     }
 
@@ -574,6 +655,16 @@ chrome.runtime.onMessage.addListener(
       return true;
     }
 
+    if (message.type === 'GET_AI_METRICS') {
+      void handleGetAIMetrics()
+        .then((response) => sendResponse(response))
+        .catch((error: unknown) => {
+          console.error('[Vocabuild] Unexpected AI metrics error.', error);
+          sendResponse({ ok: false, error: 'Could not read AI diagnostics.' });
+        });
+      return true;
+    }
+
     if (message.type === 'GET_STATS') {
       void handleGetStats()
         .then((response) => sendResponse(response))
@@ -588,18 +679,45 @@ chrome.runtime.onMessage.addListener(
   },
 );
 
+async function ensurePruneAlarm(): Promise<void> {
+  try {
+    if (!chrome.alarms) return;
+    const existing = await chrome.alarms.get(CACHE_PRUNE_ALARM);
+    if (!existing) {
+      await chrome.alarms.create(CACHE_PRUNE_ALARM, { periodInMinutes: 60 });
+    }
+  } catch (error) {
+    // Lazy expiry reads still work without the alarm.
+    console.warn('[Vocabuild] Could not create cache prune alarm.', error);
+  }
+}
+
+// Ensure the alarm exists whenever the worker starts; do not assume
+// perpetual worker uptime. Migration invalidates only old lookup:v2 entries.
+void (async () => {
+  await migrateLegacyLookupCache();
+  await ensurePruneAlarm();
+  await pruneExpiredLookupCache();
+})();
+
 chrome.runtime.onInstalled.addListener(() => {
-  void pruneExpiredCache();
-  chrome.alarms?.create?.(CACHE_PRUNE_ALARM, { periodInMinutes: 60 });
+  void (async () => {
+    await migrateLegacyLookupCache();
+    await ensurePruneAlarm();
+    await pruneExpiredLookupCache();
+  })();
 });
 
 chrome.runtime.onStartup.addListener(() => {
-  void pruneExpiredCache();
-  chrome.alarms?.create?.(CACHE_PRUNE_ALARM, { periodInMinutes: 60 });
+  void (async () => {
+    await migrateLegacyLookupCache();
+    await ensurePruneAlarm();
+    await pruneExpiredLookupCache();
+  })();
 });
 
 chrome.alarms?.onAlarm?.addListener?.((alarm) => {
   if (alarm.name === CACHE_PRUNE_ALARM) {
-    void pruneExpiredCache();
+    void pruneExpiredLookupCache();
   }
 });

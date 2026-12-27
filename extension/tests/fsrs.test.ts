@@ -251,15 +251,9 @@ describe('FSRS presentation and lookup conversion', () => {
                 synonyms: [],
             },
         });
-        expect(buildLookupIdentityKey(result, 'nl')).toBe(
-            JSON.stringify([
-                'v2',
-                'en',
-                'nl',
-                'Nice Day',
-                'contextual sense',
-            ]),
-        );
+        const identityKey = buildLookupIdentityKey(result, 'nl');
+        const parsed = JSON.parse(identityKey) as string[];
+        expect(parsed).toEqual(['v2', 'en', 'nl', 'Nice Day', 'contextual sense']);
     });
 
     it('converts a lookup result into a complete local word without another request', () => {

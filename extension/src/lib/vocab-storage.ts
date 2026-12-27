@@ -4,7 +4,6 @@ import {extensionStorage} from './extension-storage';
 import {
     buildWordIdentityKey,
     EXERCISE_ATTEMPTS_STORAGE_KEY,
-    getWordIdentityKey,
     isWordDue,
     normalizeWord,
     REVIEW_LOGS_STORAGE_KEY,
@@ -20,6 +19,7 @@ import {
     type WordRow,
 } from './local-database';
 import {BACKFILL_MARKER, ensureReviewHistoryReady} from './review-history';
+import { canonicalCardIdentity } from './word-identity';
 import {
     type SerializedFSRSCard,
     type Word,
@@ -214,6 +214,27 @@ function sanitizeWordPayload(value: unknown): Word | null {
         return null;
     }
 
+    const lemma = readOptionalString(value.lemma, 200);
+    const senseId = readOptionalString(value.senseId, 200);
+    const sourceSentence = readOptionalString(value.sourceSentence, 3000);
+    const sourceUrl = readOptionalString(value.sourceUrl, 2000);
+    const sourceTitle = readOptionalString(value.sourceTitle, 500);
+    const evidence = value.senseEvidence;
+    const senseEvidence = isRecord(evidence) &&
+        typeof evidence.candidateId === 'string' && typeof evidence.sourceLanguage === 'string' &&
+        typeof evidence.unit === 'string' && typeof evidence.partOfSpeech === 'string' &&
+        typeof evidence.definition === 'string' && typeof evidence.definitionLanguage === 'string' &&
+        typeof evidence.version === 'string'
+        ? { candidateId: evidence.candidateId, sourceLanguage: evidence.sourceLanguage,
+            unit: evidence.unit, partOfSpeech: evidence.partOfSpeech,
+            definition: evidence.definition, definitionLanguage: evidence.definitionLanguage,
+            version: evidence.version }
+        : undefined;
+    const senseAliases = value.senseAliases === undefined ? undefined :
+        Array.isArray(value.senseAliases) && value.senseAliases.length <= 32 &&
+        value.senseAliases.every((item) => typeof item === 'string' && item.length <= 200)
+            ? value.senseAliases as string[] : null;
+
     const definition = readOptionalString(value.definition, 2000);
     const sense = readOptionalString(value.sense, 2000);
     const exampleTranslation = readOptionalString(value.exampleTranslation, 5000);
@@ -223,6 +244,11 @@ function sanitizeWordPayload(value: unknown): Word | null {
     const fsrs = parseSerializedCard(value.fsrs);
 
     if (
+        lemma === null ||
+        senseId === null ||
+        sourceSentence === null || sourceUrl === null || sourceTitle === null ||
+        (value.senseEvidence !== undefined && !senseEvidence) ||
+        senseAliases === null ||
         definition === null ||
         sense === null ||
         exampleTranslation === null ||
@@ -238,6 +264,13 @@ function sanitizeWordPayload(value: unknown): Word | null {
         id,
         term,
         translation,
+        ...(lemma !== undefined ? {lemma} : {}),
+        ...(senseId !== undefined ? {senseId} : {}),
+        ...(senseEvidence ? {senseEvidence} : {}),
+        ...(senseAliases ? {senseAliases} : {}),
+        ...(sourceSentence !== undefined ? {sourceSentence} : {}),
+        ...(sourceUrl !== undefined ? {sourceUrl} : {}),
+        ...(sourceTitle !== undefined ? {sourceTitle} : {}),
         ...(definition !== undefined ? {definition} : {}),
         ...(sense !== undefined ? {sense} : {}),
         partOfSpeech,
@@ -286,6 +319,29 @@ function parseLegacyWord(value: unknown, index: number, now: number): Word | nul
 
     const definition = optional(value.definition, 2000);
     const sense = optional(value.sense, 2000);
+    const lemma = optional(value.lemma, 200);
+    const senseId = optional(value.senseId, 200);
+    const sourceSentence = optional(value.sourceSentence, 3000);
+    const sourceUrl = optional(value.sourceUrl, 2000);
+    const sourceTitle = optional(value.sourceTitle, 500);
+    const rawEvidence = value.senseEvidence;
+    const senseEvidence = isRecord(rawEvidence) &&
+        typeof rawEvidence.candidateId === 'string' &&
+        typeof rawEvidence.sourceLanguage === 'string' &&
+        typeof rawEvidence.unit === 'string' &&
+        typeof rawEvidence.partOfSpeech === 'string' &&
+        typeof rawEvidence.definition === 'string' &&
+        typeof rawEvidence.definitionLanguage === 'string' &&
+        typeof rawEvidence.version === 'string'
+            ? {candidateId: rawEvidence.candidateId, sourceLanguage: rawEvidence.sourceLanguage,
+                unit: rawEvidence.unit, partOfSpeech: rawEvidence.partOfSpeech,
+                definition: rawEvidence.definition, definitionLanguage: rawEvidence.definitionLanguage,
+                version: rawEvidence.version}
+            : undefined;
+    const senseAliases = Array.isArray(value.senseAliases) &&
+        value.senseAliases.length <= 32 &&
+        value.senseAliases.every((item) => typeof item === 'string' && item.length <= 200)
+            ? value.senseAliases as string[] : undefined;
     const exampleTranslation = optional(value.exampleTranslation, 5000);
     const language = optional(value.language, 64);
     const targetLanguage = optional(value.targetLanguage, 64);
@@ -307,6 +363,13 @@ function parseLegacyWord(value: unknown, index: number, now: number): Word | nul
         id,
         term,
         translation,
+        ...(lemma !== undefined ? {lemma} : {}),
+        ...(senseId !== undefined ? {senseId} : {}),
+        ...(senseEvidence ? {senseEvidence} : {}),
+        ...(senseAliases ? {senseAliases} : {}),
+        ...(sourceSentence !== undefined ? {sourceSentence} : {}),
+        ...(sourceUrl !== undefined ? {sourceUrl} : {}),
+        ...(sourceTitle !== undefined ? {sourceTitle} : {}),
         ...(definition !== undefined ? {definition} : {}),
         ...(sense !== undefined ? {sense} : {}),
         partOfSpeech,
@@ -335,10 +398,19 @@ export function parseWordPayload(value: unknown): Word | null {
  * changed (for example, a term edited in the vocabulary table).
  */
 function deriveIdentityKey(word: Word): string {
+    if (word.senseId) {
+        return canonicalCardIdentity({
+            sourceLanguage: word.language ?? '',
+            targetLanguage: word.targetLanguage ?? '',
+            lemma: word.lemma?.trim() || word.term,
+            partOfSpeech: word.partOfSpeech,
+            senseId: word.senseId,
+        });
+    }
     return buildWordIdentityKey({
         sourceLanguage: word.language,
         targetLanguage: word.targetLanguage,
-        lemma: word.term,
+        lemma: word.lemma?.trim() || word.term,
         sense: word.sense ?? word.definition ?? word.translation,
     });
 }
@@ -350,12 +422,16 @@ function toStoredWord(
     updatedAt: number,
     now: Date,
 ): StoredWord {
-    const normalized = normalizeWord({...word, identityKey}, now);
+    const normalized = normalizeWord({ ...word, identityKey }, now);
+    const dueMs = normalized.fsrs ? Date.parse(normalized.fsrs.due) : now.getTime();
+    const dueAtMs = Number.isFinite(dueMs) ? dueMs : now.getTime();
     return {
         ...normalized,
         identityKey,
         createdAt,
         updatedAt,
+        dueAtMs,
+        dueFlag: dueAtMs <= now.getTime() ? 1 : 0,
     };
 }
 
@@ -411,19 +487,25 @@ async function migrateLegacyWords(): Promise<void> {
         const now = Date.now();
         const records: StoredWord[] = [];
         if (Array.isArray(legacyRaw)) {
-            const seen = new Set<string>();
+            const seenIds = new Set<string>();
             legacyRaw.forEach((entry, index) => {
                 const parsed = parseLegacyWord(entry, index, now);
-                if (!parsed) return;
-                const identityKey = getWordIdentityKey(parsed);
-                if (seen.has(identityKey)) return;
-                seen.add(identityKey);
+                if (!parsed || seenIds.has(parsed.id)) return;
+                seenIds.add(parsed.id);
+                const senseId = parsed.senseId || `legacy:${parsed.id}`;
+                const identityKey = canonicalCardIdentity({
+                    sourceLanguage: parsed.language ?? '',
+                    targetLanguage: parsed.targetLanguage ?? '',
+                    lemma: parsed.lemma?.trim() || parsed.term,
+                    partOfSpeech: parsed.partOfSpeech,
+                    senseId,
+                });
                 const createdAt =
                     typeof parsed.createdAt === 'number' && Number.isFinite(parsed.createdAt)
                         ? parsed.createdAt
                         : now - records.length;
                 records.push(
-                    toStoredWord(parsed, identityKey, createdAt, now, new Date(now)),
+                    toStoredWord({...parsed, senseId}, identityKey, createdAt, now, new Date(now)),
                 );
             });
         }
@@ -435,17 +517,8 @@ async function migrateLegacyWords(): Promise<void> {
             const existingIds = new Set(
                 existingRows.flatMap((row) => (row ? [row.id] : [])),
             );
-            const existingIdentityRows = await db.words
-                .where('identityKey')
-                .anyOf(records.map((record) => record.identityKey))
-                .toArray();
-            const existingIdentities = new Set(
-                existingIdentityRows.map((row) => row.identityKey),
-            );
             const recordsToAdd = records.filter(
-                (record) =>
-                    !existingIds.has(record.id) &&
-                    !existingIdentities.has(record.identityKey),
+                (record) => !existingIds.has(record.id),
             );
 
             if (recordsToAdd.length > 0) {
@@ -574,44 +647,72 @@ export async function listDueWordsPage(
     await ensureMigrated();
     const normalizedSize = Number.isFinite(pageSize) ? Math.floor(pageSize) : 100;
     const limit = Math.min(200, Math.max(1, normalizedSize));
-    if (
-        cursor &&
-        (!Number.isFinite(cursor.strength) ||
-            !Number.isFinite(cursor.createdAt) ||
-            typeof cursor.id !== 'string' ||
-            !cursor.id)
-    ) {
-        throw new Error('Invalid due-word cursor.');
-    }
+    const dueAtMs = now.getTime();
 
-    let words: Word[] = [];
-    let total = 0;
-    let beforeCursor = 0;
-    await streamStringKeyChunks(getDatabase().words, 'id', (rows) => {
-        const candidates: Word[] = [];
-        for (const row of rows) {
-            if (!isWordDue(row, now)) continue;
-            total += 1;
-            if (cursor && compareDueWords(row, cursor) <= 0) {
-                beforeCursor += 1;
-                continue;
-            }
-            candidates.push(row);
-        }
-        if (candidates.length === 0) return;
-        candidates.sort(compareDueWords);
-        words = [...words, ...candidates.slice(0, limit)]
-            .sort(compareDueWords)
-            .slice(0, limit);
-    });
+    // Use the dueAtMs index to fetch only due words (bounded eligible set),
+    // then rank by strength in memory. dueAtMs is absolute and never goes stale,
+    // unlike the denormalized dueFlag hint.
+    const dueRows = await getDatabase().words
+        .where('dueAtMs')
+        .belowOrEqual(dueAtMs)
+        .toArray();
 
-    const last = words.at(-1);
-    const hasMore = total - beforeCursor > words.length;
+    const total = dueRows.length;
+
+    const candidates = cursor
+        ? dueRows.filter((row) => compareDueWords(row, cursor) > 0)
+        : [...dueRows];
+
+    candidates.sort(compareDueWords);
+    const pageRows = candidates.slice(0, limit);
+
+    const last = pageRows.at(-1);
+    const hasMore = candidates.length > pageRows.length;
     return {
-        words: words.map((word) => normalizeWord(word, now)),
+        words: pageRows.map((row) => normalizeWord(toPublicWord(row), now)),
         total,
         ...(hasMore && last ? {nextCursor: dueWordCursor(last)} : {}),
     };
+}
+
+export interface ListBoundedWordsOptions {
+    language?: string;
+    limit?: number;
+    excludeStatuses?: WordStatus[];
+}
+
+/**
+ * Returns a bounded set of source-language candidate words for tutor/story
+ * selection without loading the entire vocabulary. Results are ordered by
+ * weakness (lowest strength first) and capped by `limit`.
+ */
+export async function listBoundedWords(
+    options: ListBoundedWordsOptions = {},
+): Promise<Word[]> {
+    await ensureMigrated();
+    const {
+        language,
+        limit = 30,
+        excludeStatuses = ['mastered'],
+    } = options;
+    const db = getDatabase();
+    const normalizedLimit = Math.min(100, Math.max(1, Math.floor(limit)));
+
+    let collection = db.words.toCollection();
+    if (language) {
+        collection = collection.filter((row) =>
+            (row.language ?? '').toLowerCase() === language.toLowerCase(),
+        );
+    }
+    if (excludeStatuses.length > 0) {
+        collection = collection.filter((row) => !excludeStatuses.includes(row.status));
+    }
+
+    const rows = await collection.toArray();
+    rows.sort((a, b) => a.strength - b.strength || b.createdAt - a.createdAt);
+    const bounded = rows.slice(0, normalizedLimit);
+    const now = new Date();
+    return bounded.map((row) => normalizeWord(toPublicWord(row), now));
 }
 
 export interface SearchWordsOptions {

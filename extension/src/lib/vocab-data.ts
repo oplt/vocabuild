@@ -19,6 +19,9 @@ export type Word = {
     translation: string
     definition?: string
     sense?: string
+    senseId?: string
+    senseEvidence?: import('./types').SenseEvidence
+    senseAliases?: string[]
     partOfSpeech: 'noun' | 'verb' | 'adjective' | 'adverb' | 'phrase' | 'proper noun' | 'unknown'
     example: string
     exampleTranslation?: string
@@ -37,6 +40,10 @@ export type Word = {
     fsrs?: SerializedFSRSCard
     createdAt?: number;
     updatedAt?: number;
+    /** Absolute due timestamp in ms, denormalized for indexed due queries. */
+    dueAtMs?: number;
+    /** 1 when the word is due now, 0 otherwise. Computed from dueAtMs; may go stale. */
+    dueFlag?: 0 | 1;
 }
 
 export const EMPTY_WORDS: Word[] = []

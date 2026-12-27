@@ -13,6 +13,7 @@
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
     "test:e2e": "playwright test",
+    "benchmark:lookup": "esbuild ../scripts/benchmark_lookup.ts --bundle --platform=node --format=esm --loader:.txt=text --outfile=node_modules/.cache/benchmark_lookup.mjs && node node_modules/.cache/benchmark_lookup.mjs",
     "check:unused": "knip"
   },
   "dependencies": {
@@ -42,6 +43,7 @@
     "@types/react-dom": "^18.3.7",
     "@vitejs/plugin-react": "^4.7.0",
     "@vitest/coverage-v8": "^5.1.2",
+    "esbuild": "0.25.12",
     "fake-indexeddb": "^6.2.9",
     "jsdom": "^31.3.0",
     "knip": "^6.58.0",

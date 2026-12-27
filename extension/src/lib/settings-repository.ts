@@ -4,7 +4,13 @@ import { isTargetLang } from './settings';
 import type { TargetLang } from './types';
 import type { ThemeMode } from '../theme';
 
-export type AIProviderId = 'groq' | 'openai' | 'anthropic' | 'google' | 'local';
+export type AIProviderId =
+  | 'groq'
+  | 'openai'
+  | 'anthropic'
+  | 'google'
+  | 'local'
+  | (string & {});
 
 export interface UnifiedSettings {
   // Languages & level
@@ -20,13 +26,17 @@ export interface UnifiedSettings {
   sendContext: boolean;
   localOnly: boolean;
   analytics: boolean;
+  /** Opt-in reduced-detail lookup; default remains five examples. */
+  fastMode: boolean;
 
   // AI providers & credentials (stored locally only)
   aiProvider: AIProviderId;
   aiModel: string;
+  providerBaseUrl: string;
   groqApiKey: string;
   googleApiKey: string;
   providerApiKey: string;
+  localApiKey: string;
 
   // Appearance
   theme: ThemeMode;
@@ -55,11 +65,14 @@ export const DEFAULT_UNIFIED_SETTINGS: UnifiedSettings = {
   sendContext: false,
   localOnly: true,
   analytics: false,
+  fastMode: false,
   aiProvider: 'groq',
   aiModel: 'openai/gpt-oss-120b',
+  providerBaseUrl: '',
   groqApiKey: '',
   googleApiKey: '',
   providerApiKey: '',
+  localApiKey: '',
   theme: 'system',
   dailyGoal: 30,
   pronunciationAutoPlay: false,
@@ -113,12 +126,8 @@ export function normalizeUnifiedSettings(raw: unknown): UnifiedSettings {
       : DEFAULT_UNIFIED_SETTINGS.theme;
 
   const aiProvider: AIProviderId =
-    src.aiProvider === 'groq' ||
-    src.aiProvider === 'openai' ||
-    src.aiProvider === 'anthropic' ||
-    src.aiProvider === 'google' ||
-    src.aiProvider === 'local'
-      ? src.aiProvider
+    typeof src.aiProvider === 'string' && src.aiProvider.trim()
+      ? src.aiProvider.trim()
       : DEFAULT_UNIFIED_SETTINGS.aiProvider;
 
   const dailyGoal =
@@ -163,14 +172,18 @@ export function normalizeUnifiedSettings(raw: unknown): UnifiedSettings {
       typeof src.localOnly === 'boolean' ? src.localOnly : DEFAULT_UNIFIED_SETTINGS.localOnly,
     analytics:
       typeof src.analytics === 'boolean' ? src.analytics : DEFAULT_UNIFIED_SETTINGS.analytics,
+    fastMode:
+      typeof src.fastMode === 'boolean' ? src.fastMode : DEFAULT_UNIFIED_SETTINGS.fastMode,
     aiProvider,
     aiModel:
-      typeof src.aiModel === 'string' && src.aiModel.trim()
+      typeof src.aiModel === 'string' && (src.aiModel.trim() || aiProvider === 'local' || aiProvider === 'openai')
         ? src.aiModel.trim()
         : DEFAULT_UNIFIED_SETTINGS.aiModel,
+    providerBaseUrl: typeof src.providerBaseUrl === 'string' ? src.providerBaseUrl.trim() : '',
     groqApiKey: typeof src.groqApiKey === 'string' ? src.groqApiKey.trim() : '',
     googleApiKey: typeof src.googleApiKey === 'string' ? src.googleApiKey.trim() : '',
     providerApiKey: typeof src.providerApiKey === 'string' ? src.providerApiKey.trim() : '',
+    localApiKey: typeof src.localApiKey === 'string' ? src.localApiKey.trim() : '',
     theme,
     dailyGoal,
     pronunciationAutoPlay:
@@ -255,11 +268,41 @@ async function migrateLegacySettingsIfNeeded(): Promise<UnifiedSettings> {
   return normalized;
 }
 
+let settingsCache: UnifiedSettings | null = null;
+let settingsCacheBound = false;
+
+function settingsCacheEnabled(): boolean {
+  return (
+    typeof chrome !== 'undefined' &&
+    Boolean(chrome.storage?.onChanged?.addListener)
+  );
+}
+
+function bindSettingsInvalidation(): void {
+  if (settingsCacheBound || !settingsCacheEnabled()) return;
+  settingsCacheBound = true;
+  chrome.storage.onChanged.addListener((changes, areaName) => {
+    if (
+      (areaName === 'local' && changes['vocabuild:settings']) ||
+      (areaName === 'sync' && (changes.targetLang || changes.apiBaseUrl || changes.enabled))
+    ) {
+      settingsCache = null;
+    }
+  });
+}
+
 export async function loadUnifiedSettings(): Promise<UnifiedSettings> {
+  bindSettingsInvalidation();
+  if (settingsCacheEnabled() && settingsCache) return settingsCache;
   if (!migrationPromise) {
-    migrationPromise = migrateLegacySettingsIfNeeded().finally(() => {
-      migrationPromise = null;
-    });
+    migrationPromise = migrateLegacySettingsIfNeeded()
+      .then((settings) => {
+        if (settingsCacheEnabled()) settingsCache = settings;
+        return settings;
+      })
+      .finally(() => {
+        migrationPromise = null;
+      });
   }
   return migrationPromise;
 }
@@ -267,11 +310,19 @@ export async function loadUnifiedSettings(): Promise<UnifiedSettings> {
 export async function saveUnifiedSettings(
   next: Partial<UnifiedSettings> | ((prev: UnifiedSettings) => UnifiedSettings),
 ): Promise<UnifiedSettings> {
-  const current = await loadUnifiedSettings();
-  const merged = typeof next === 'function' ? next(current) : { ...current, ...next };
-  const normalized = normalizeUnifiedSettings(merged);
-  await extensionStorage.set(SETTINGS_STORAGE_KEY, normalized);
-  return normalized;
+  await loadUnifiedSettings(); // finish migration before locked mutation
+  const saved = await extensionStorage.update(
+    SETTINGS_STORAGE_KEY,
+    DEFAULT_UNIFIED_SETTINGS,
+    (current) => {
+      const base = normalizeUnifiedSettings(current);
+      return normalizeUnifiedSettings(
+        typeof next === 'function' ? next(base) : { ...base, ...next },
+      );
+    },
+  );
+  if (settingsCacheEnabled()) settingsCache = saved;
+  return saved;
 }
 
 export async function getApiKeys(): Promise<{
@@ -283,6 +334,6 @@ export async function getApiKeys(): Promise<{
   return {
     groq: settings.groqApiKey,
     google: settings.googleApiKey,
-    providerKey: settings.providerApiKey || settings.groqApiKey,
+    providerKey: settings.providerApiKey,
   };
 }

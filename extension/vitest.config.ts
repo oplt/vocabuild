@@ -1,7 +1,9 @@
 import {defineConfig} from 'vitest/config';
+import {searchForWorkspaceRoot} from 'vite';
 import {fileURLToPath} from 'node:url';
 
 export default defineConfig({
+    server: { fs: { allow: [searchForWorkspaceRoot(import.meta.dirname), fileURLToPath(new URL('../shared', import.meta.url))] } },
     resolve: {
         alias: [
             // Specific alias MUST come before the general '@' alias.

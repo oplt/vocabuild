@@ -19,6 +19,7 @@ export interface Meaning {
   part_of_speech: string;
   definition: string;
   source: string;
+  definition_language?: string;
 }
 
 export interface Example {
@@ -40,9 +41,36 @@ export interface WordEntry {
   synonyms: string[];
 }
 
+export interface SenseEvidence {
+  candidateId: string;
+  sourceLanguage: string;
+  unit: string;
+  partOfSpeech: string;
+  definition: string;
+  definitionLanguage: string;
+  version: string;
+}
+
+export interface LexicalSense {
+  lemma: string;
+  unit: string;
+  unitKind: 'word' | 'selected_phrase' | 'fixed_expression' | 'separable_verb';
+  partOfSpeech: string;
+  definition: string;
+  equivalents: string[];
+  candidateId: string | null;
+  provenance: 'dictionary-grounded' | 'ai-generated';
+  evidence?: SenseEvidence;
+}
+
 /** Shape returned by `POST /lookup` on the FastAPI backend. */
 export interface LookupResult {
   word: string;
+  lexical?: LexicalSense;
+  senseId?: string;
+  senseNote?: string;
+  contractVersion?: string;
+  promptVersion?: string;
   /** Optional canonical lemma / dictionary form when different from `word`. */
   lemma?: string | null;
   language: string;
@@ -60,6 +88,10 @@ export interface LookupRequestPayload {
   sentence: string;
   context: string;
   target_lang: TargetLang;
+  /** Fallible hint from page/selected node language or learningLanguage. */
+  sourceLanguageHint?: string;
+  /** Explicit lookup detail budget. Defaults to the existing five-example mode. */
+  exampleCount?: 2 | 5;
 }
 
 export type BackendErrorCode =
@@ -69,6 +101,11 @@ export type BackendErrorCode =
   | 'groq_not_configured'
   | 'groq_auth_failed'
   | 'groq_unreachable'
+  | 'provider_not_configured'
+  | 'provider_auth_failed'
+  | 'provider_unreachable'
+  | 'provider_unsupported'
+  | 'extension_reloaded'
   | 'generation_failed'
   | 'invalid_request'
   | 'bad_response'
@@ -109,6 +146,10 @@ export type TestConnectionResponse =
       status: string;
       groq_configured?: boolean;
       model?: string;
+      /** True only when a generation route was actually exercised. */
+      generationValidated?: boolean;
+      modelsEndpointValidated?: boolean;
+      message?: string;
     }
   | {
       ok: false;
@@ -143,6 +184,12 @@ export interface HistoryEntry {
   targetLang: TargetLang;
   lookedUpAt: number;
   result?: LookupResult;
+  /** v3 identity: source lang + word + target lang + sense ID. */
+  identityKey?: string;
+  /** Source language of the looked-up word. */
+  sourceLanguage?: string;
+  /** Stable sense ID for the looked-up sense. */
+  senseId?: string;
 }
 
 export type OpenHistoryDrawerResponse =

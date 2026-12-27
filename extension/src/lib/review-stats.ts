@@ -2,7 +2,7 @@ import type {FSRSReviewLogEntry} from './fsrs';
 import type {DailyReviewStats} from './local-database';
 import {getLocalDateKey} from './story-generator';
 
-export function collectActiveDays(
+function collectActiveDays(
     logs: FSRSReviewLogEntry[],
     dailyStats?: DailyReviewStats[],
 ): Set<string> {

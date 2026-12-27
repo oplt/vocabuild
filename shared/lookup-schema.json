@@ -1,0 +1,132 @@
+{
+  "type": "object",
+  "properties": {
+    "source_language": {
+      "type": "string",
+      "pattern": "^[a-z]{2}$"
+    },
+    "lexical": {
+      "type": "object",
+      "properties": {
+        "lemma": {
+          "type": "string"
+        },
+        "unit": {
+          "type": "string"
+        },
+        "unit_kind": {
+          "type": "string",
+          "enum": [
+            "word",
+            "selected_phrase",
+            "fixed_expression",
+            "separable_verb"
+          ]
+        },
+        "part_of_speech": {
+          "type": "string"
+        },
+        "definition": {
+          "type": "string"
+        },
+        "equivalents": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "candidate_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "lemma",
+        "unit",
+        "unit_kind",
+        "part_of_speech",
+        "definition",
+        "equivalents",
+        "candidate_id"
+      ],
+      "additionalProperties": false
+    },
+    "sense_note": {
+      "type": "string"
+    },
+    "entry": {
+      "type": "object",
+      "properties": {
+        "cefr": {
+          "type": "string"
+        },
+        "mood": {
+          "type": "string"
+        },
+        "transitivity": {
+          "type": "string"
+        },
+        "register": {
+          "type": "string"
+        },
+        "conjugation": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "collocations": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "synonyms": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "cefr",
+        "mood",
+        "transitivity",
+        "register",
+        "conjugation",
+        "collocations",
+        "synonyms"
+      ],
+      "additionalProperties": false
+    },
+    "examples": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "sentence": {
+            "type": "string"
+          },
+          "translation": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "sentence",
+          "translation"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "source_language",
+    "lexical",
+    "sense_note",
+    "entry",
+    "examples"
+  ],
+  "additionalProperties": false
+}

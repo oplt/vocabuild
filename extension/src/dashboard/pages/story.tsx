@@ -11,12 +11,15 @@ import {
   DAILY_STORIES_STORAGE_KEY,
   generateDailyStory,
   getLocalDateKey,
+  getStorySelectionKey,
   getStoryStorageKey,
   selectDueVocabulary,
   type GeneratedStory,
 } from '@/lib/story-generator'
 import { cn } from '@/lib/utils'
 import type { Word } from '@/lib/vocab-data'
+import { providerCacheIdentity, resolveAIProviderConfig } from '@/lib/ai-policy'
+import { DEFAULT_UNIFIED_SETTINGS, type UnifiedSettings } from '@/lib/settings-repository'
 import { PageHeader, Panel, StatusBadge } from '../primitives'
 
 const normalizeToken = (token: string) => token.toLowerCase().replace(/[^\p{L}\p{N}'-]/gu, '')
@@ -46,6 +49,13 @@ function speakText(text: string, lang?: string) {
 
 const STORY_RETENTION_MS = 30 * 24 * 60 * 60 * 1000
 
+function storyGeneratedAtTime(story: GeneratedStory): number {
+  const value = typeof story.generatedAt === 'string'
+    ? Date.parse(story.generatedAt)
+    : Number.NaN;
+  return Number.isFinite(value) ? value : 0;
+}
+
 function normalizeStories(value: unknown, now = new Date()): Record<string, GeneratedStory> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
   const cutoff = now.getTime() - STORY_RETENTION_MS
@@ -69,10 +79,12 @@ export function StoryPage({
   words,
   targetLanguage,
   level,
+  settings,
 }: {
   words: Word[]
   targetLanguage: string
   level: string
+  settings?: UnifiedSettings
 }) {
   const todayKey = getLocalDateKey()
   const [storedStories, setStories, storiesLoading] = useExtensionStorage<Record<string, GeneratedStory> | null>(
@@ -94,12 +106,21 @@ export function StoryPage({
   const [answers, setAnswers] = useState<Record<string, number>>({})
   const [submitted, setSubmitted] = useState(false)
 
-  const storageKey = getStoryStorageKey(todayKey, targetLanguage, level)
+  const duePool = selectDueVocabulary(words, 15, 30, targetLanguage)
+  const selectionKey = getStorySelectionKey(duePool)
+  const activeSettings = settings ?? DEFAULT_UNIFIED_SETTINGS
+  let providerIdentity: string
+  try {
+    providerIdentity = providerCacheIdentity(resolveAIProviderConfig(activeSettings, { requireApiKey: false }))
+  } catch {
+    providerIdentity = JSON.stringify(['unsupported', activeSettings.aiProvider, activeSettings.aiModel, activeSettings.providerBaseUrl])
+  }
+  const storageKey = getStoryStorageKey(todayKey, targetLanguage, level, selectionKey, providerIdentity)
   const legacyStory = stories[todayKey]
   const story = stories[storageKey] ?? (legacyStory &&
-    getStoryStorageKey(legacyStory.dateKey, legacyStory.targetLanguage, legacyStory.level) === storageKey
+    legacyStory.selectionKey === selectionKey &&
+    getStoryStorageKey(legacyStory.dateKey, legacyStory.targetLanguage, legacyStory.level, legacyStory.selectionKey, legacyStory.providerIdentity) === storageKey
       ? legacyStory : undefined)
-  const duePool = selectDueVocabulary(words, 15, 30, targetLanguage)
 
   useEffect(() => {
     setAnswers({})
@@ -123,9 +144,9 @@ export function StoryPage({
         allowOfflineFallback: false,
       })
       await setStories((prev) => {
-        const key = getStoryStorageKey(next.dateKey, next.targetLanguage, next.level)
+        const key = getStoryStorageKey(next.dateKey, next.targetLanguage, next.level, next.selectionKey ?? selectionKey, next.providerIdentity ?? providerIdentity)
         const entries = Object.entries({ ...normalizeStories(prev), [key]: next })
-          .sort((a, b) => b[1].generatedAt.localeCompare(a[1].generatedAt))
+          .sort((a, b) => storyGeneratedAtTime(b[1]) - storyGeneratedAtTime(a[1]))
           .slice(0, 90)
         return Object.fromEntries(entries)
       })

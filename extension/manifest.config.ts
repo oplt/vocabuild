@@ -40,6 +40,7 @@ export default defineManifest({
         'storage',
         'offscreen',
         'sidePanel',
+        'alarms',
     ],
 
     side_panel: {

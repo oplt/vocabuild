@@ -1,10 +1,9 @@
-
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import { CircularProgress, IconButton } from '@mui/material';
 import { Volume2, VolumeX } from 'lucide-react';
 import type { SpeakResponse } from '../lib/types';
 
-function speakWithBrowserVoice(value: string, lang: string): boolean {
+function speakWithBrowserVoice(value: string, lang: string, rate = 1): boolean {
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
     return false;
   }
@@ -15,21 +14,14 @@ function speakWithBrowserVoice(value: string, lang: string): boolean {
     .getVoices()
     .filter((v) => v.lang.toLowerCase().startsWith(prefix));
 
-  if (voices.length === 0) {
-    return false;
-  }
-
-  const selectedVoice =
-    voices.find((v) => v.name.includes('Google')) ?? voices[0];
-  if (!selectedVoice) {
-    return false;
-  }
+  if (voices.length === 0) return false;
+  const selectedVoice = voices.find((v) => v.name.includes('Google')) ?? voices[0];
+  if (!selectedVoice) return false;
 
   const utterance = new SpeechSynthesisUtterance(value);
   utterance.voice = selectedVoice;
   utterance.lang = selectedVoice.lang;
-  utterance.rate = 0.9;
-
+  utterance.rate = Math.min(2, Math.max(0.5, rate));
   utterance.onerror = (event) => {
     console.error('Speech synthesis failed:', event.error);
   };
@@ -43,31 +35,32 @@ export function SpeakButton({
   text,
   label,
   lang = 'nl',
+  rate = 1,
+  autoPlay = false,
 }: {
   text: string;
   label: string;
   lang?: string;
+  rate?: number;
+  autoPlay?: boolean;
 }) {
   const [status, setStatus] = useState<'idle' | 'playing' | 'error'>('idle');
   const [errorText, setErrorText] = useState<string | null>(null);
   const requestIdRef = useRef(0);
   const errorTimerRef = useRef<number | null>(null);
+  const speakRef = useRef<() => Promise<void>>(async () => undefined);
 
   useEffect(() => {
     return () => {
       requestIdRef.current += 1;
-      if (errorTimerRef.current !== null) {
-        window.clearTimeout(errorTimerRef.current);
-      }
+      if (errorTimerRef.current !== null) window.clearTimeout(errorTimerRef.current);
     };
   }, []);
 
   const showError = (message: string) => {
     setStatus('error');
     setErrorText(message);
-    if (errorTimerRef.current !== null) {
-      window.clearTimeout(errorTimerRef.current);
-    }
+    if (errorTimerRef.current !== null) window.clearTimeout(errorTimerRef.current);
     errorTimerRef.current = window.setTimeout(() => {
       setStatus('idle');
       setErrorText(null);
@@ -75,9 +68,8 @@ export function SpeakButton({
     }, 2500);
   };
 
-  const speak = async (event: React.MouseEvent) => {
-    event.stopPropagation();
-
+  const speak = async (event?: MouseEvent) => {
+    event?.stopPropagation();
     const value = text.trim();
     if (!value) return;
 
@@ -86,11 +78,9 @@ export function SpeakButton({
       window.clearTimeout(errorTimerRef.current);
       errorTimerRef.current = null;
     }
-
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel();
     }
-
     setStatus('playing');
     setErrorText(null);
 
@@ -99,10 +89,9 @@ export function SpeakButton({
         type: 'SPEAK',
         text: value,
         lang,
+        rate,
       })) as SpeakResponse | undefined;
-
       if (requestIdRef.current !== requestId) return;
-
       if (response?.ok) {
         setStatus('idle');
         return;
@@ -110,31 +99,40 @@ export function SpeakButton({
 
       const message = response?.error ?? 'Google Translate pronunciation failed.';
       console.warn('Google TTS failed:', message);
-
-      if (speakWithBrowserVoice(value, lang)) {
+      if (speakWithBrowserVoice(value, lang, rate)) {
         setStatus('idle');
         return;
       }
-
       showError(message);
     } catch (error) {
       if (requestIdRef.current !== requestId) return;
-
-      const message =
-        error instanceof Error ? error.message : 'Google Translate pronunciation failed.';
+      const message = error instanceof Error ? error.message : 'Google Translate pronunciation failed.';
       console.warn('Google TTS failed:', message);
-
-      if (speakWithBrowserVoice(value, lang)) {
+      if (speakWithBrowserVoice(value, lang, rate)) {
         setStatus('idle');
         return;
       }
-
       showError(message);
     }
   };
+  speakRef.current = () => speak();
+
+  useEffect(() => {
+    if (!autoPlay) return;
+    // Autoplay only when the component is still mounted and the text/language
+    // has not changed. A late or stale response must not trigger unsolicited
+    // playback. Respect browser autoplay policy: this is a best-effort attempt.
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      if (!cancelled) void speakRef.current();
+    }, 300);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [autoPlay, lang, text]);
 
   const tooltip = status === 'error' && errorText ? errorText : label;
-
   return (
     <IconButton
       size="small"

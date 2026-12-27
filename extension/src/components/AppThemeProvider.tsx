@@ -51,11 +51,11 @@ export function AppThemeProvider({
 
   useEffect(() => {
     let active = true;
-    void loadUnifiedSettings().then((unified) => {
-      if (active) {
-        setModeState(unified.theme);
-      }
-    });
+    void loadUnifiedSettings()
+      .then((unified) => {
+        if (active) setModeState(unified.theme);
+      })
+      .catch(() => undefined);
     const unsubscribe = extensionStorage.subscribe((key, value) => {
       if (key === SETTINGS_STORAGE_KEY && value && typeof value === 'object') {
         const nextTheme = (value as Partial<UnifiedSettings>).theme;

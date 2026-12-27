@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { useAppTheme } from '@/components/AppThemeProvider'
 import { Button } from '@/components/ui/button'
 import { extensionStorage } from '@/lib/extension-storage'
@@ -9,11 +9,22 @@ import {
   type UnifiedSettings,
 } from '@/lib/settings-repository'
 import { cn } from '@/lib/utils'
+import type { TestConnectionResponse } from '@/lib/types'
 import type { ThemeMode } from '@/theme'
 import { PageHeader, Panel } from '../primitives'
 
 const fieldClass =
   'h-9 w-full rounded-md border bg-input/20 px-3 text-sm focus-visible:outline-2 focus-visible:outline-ring'
+
+const settingsTabs = [
+  { id: 'learning', label: 'Learning & appearance' },
+  { id: 'ai', label: 'AI providers & credentials' },
+  { id: 'scheduler', label: 'Pronunciation & FSRS scheduler' },
+  { id: 'privacy', label: 'Website exclusions & privacy' },
+  { id: 'data', label: 'Stored data' },
+] as const
+
+type SettingsTabId = (typeof settingsTabs)[number]['id']
 
 function Toggle({
   id,
@@ -21,12 +32,14 @@ function Toggle({
   description,
   checked,
   onChange,
+  disabled = false,
 }: {
   id: string
   label: string
   description: string
   checked: boolean
   onChange: (v: boolean) => void
+  disabled?: boolean
 }) {
   return (
     <div className="flex items-start justify-between gap-4 py-3">
@@ -39,9 +52,11 @@ function Toggle({
         role="switch"
         aria-checked={checked}
         aria-labelledby={`${id}-label`}
-        onClick={() => onChange(!checked)}
+        disabled={disabled}
+        aria-disabled={disabled}
+        onClick={() => !disabled && onChange(!checked)}
         className={cn(
-          'relative h-5 w-9 shrink-0 rounded-full transition-colors',
+          'relative h-5 w-9 shrink-0 rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-50',
           checked ? 'bg-primary' : 'bg-secondary',
         )}
       >
@@ -81,8 +96,12 @@ export function SettingsPage({
   const [draft, setDraft] = useState<UnifiedSettings>(storedSettings)
   const [excludedText, setExcludedText] = useState(() => storedSettings.excludedDomains.join(', '))
   const [status, setStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle')
+  const [connectionStatus, setConnectionStatus] = useState<'idle' | 'testing' | 'success' | 'error'>('idle')
+  const [connectionMessage, setConnectionMessage] = useState('')
   const [resetOpen, setResetOpen] = useState(false)
   const [resetState, setResetState] = useState<'idle' | 'running' | 'done' | 'error'>('idle')
+  const [activeTab, setActiveTab] = useState<SettingsTabId>('learning')
+  const tabRefs = useRef<(HTMLButtonElement | null)[]>([])
 
   useEffect(() => {
     setDraft(storedSettings)
@@ -92,6 +111,23 @@ export function SettingsPage({
   const set = <K extends keyof UnifiedSettings>(key: K, value: UnifiedSettings[K]) => {
     setDraft((prev) => ({ ...prev, [key]: value }))
     setStatus('idle')
+    setConnectionStatus('idle')
+    setConnectionMessage('')
+  }
+
+  const handleTabKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>, index: number) => {
+    let nextIndex: number | undefined
+    if (event.key === 'ArrowRight') nextIndex = (index + 1) % settingsTabs.length
+    if (event.key === 'ArrowLeft') nextIndex = (index - 1 + settingsTabs.length) % settingsTabs.length
+    if (event.key === 'Home') nextIndex = 0
+    if (event.key === 'End') nextIndex = settingsTabs.length - 1
+    if (nextIndex === undefined) return
+
+    const nextTab = settingsTabs[nextIndex]
+    if (!nextTab) return
+    event.preventDefault()
+    setActiveTab(nextTab.id)
+    tabRefs.current[nextIndex]?.focus()
   }
 
   useEffect(() => {
@@ -113,7 +149,7 @@ export function SettingsPage({
     }
   }
 
-  const save = async () => {
+  const save = async (): Promise<boolean> => {
     setStatus('saving')
     try {
       const excludedDomains = normalizeExcludedDomains(excludedText.split(/[\n,]+/))
@@ -123,8 +159,31 @@ export function SettingsPage({
         excludedDomains,
       })
       setStatus('saved')
+      return true
     } catch {
       setStatus('error')
+      return false
+    }
+  }
+
+  const testConnection = async () => {
+    setConnectionStatus('testing')
+    setConnectionMessage('')
+    if (!(await save())) {
+      setConnectionStatus('error')
+      setConnectionMessage('Could not save provider settings. Connection was not tested.')
+      return
+    }
+    try {
+      const response = await chrome.runtime.sendMessage({ type: 'TEST_CONNECTION' }) as TestConnectionResponse | undefined
+      if (!response) throw new Error('No connection test response')
+      setConnectionStatus(response.ok ? 'success' : 'error')
+      setConnectionMessage(response.ok
+        ? response.message ?? 'Selected model answered a test prompt.'
+        : response.error.message)
+    } catch {
+      setConnectionStatus('error')
+      setConnectionMessage('Could not test the provider connection. Please try again.')
     }
   }
 
@@ -135,8 +194,44 @@ export function SettingsPage({
         description="Unified configuration for languages, AI providers, appearance, pronunciation, FSRS, and website exclusions."
       />
 
-      <div className="flex max-w-3xl flex-col gap-4">
-        <Panel title="Learning & appearance">
+      <div className="flex max-w-5xl flex-col gap-4">
+        <div
+          role="tablist"
+          aria-label="Settings sections"
+          className="flex flex-wrap gap-1 rounded-lg border bg-card p-1"
+        >
+          {settingsTabs.map((tab, index) => (
+            <button
+              key={tab.id}
+              ref={(node) => {
+                tabRefs.current[index] = node
+              }}
+              type="button"
+              role="tab"
+              id={`settings-tab-${tab.id}`}
+              aria-controls={`settings-panel-${tab.id}`}
+              aria-selected={activeTab === tab.id}
+              tabIndex={activeTab === tab.id ? 0 : -1}
+              onClick={() => setActiveTab(tab.id)}
+              onKeyDown={(event) => handleTabKeyDown(event, index)}
+              className={cn(
+                'whitespace-nowrap rounded-md px-3 py-2 text-sm transition-colors focus-visible:outline-2 focus-visible:outline-ring',
+                activeTab === tab.id
+                  ? 'bg-sidebar-accent font-medium text-primary'
+                  : 'text-muted-foreground hover:bg-secondary hover:text-foreground',
+              )}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
+        <Panel
+          role="tabpanel"
+          id="settings-panel-learning"
+          aria-labelledby="settings-tab-learning"
+          hidden={activeTab !== 'learning'}
+        >
           <div className="grid gap-4 sm:grid-cols-2">
             <label className="flex flex-col gap-1.5 text-sm">
               Learning language
@@ -206,30 +301,51 @@ export function SettingsPage({
           </div>
         </Panel>
 
-        <Panel title="AI providers & credentials">
+        <Panel
+          role="tabpanel"
+          id="settings-panel-ai"
+          aria-labelledby="settings-tab-ai"
+          hidden={activeTab !== 'ai'}
+        >
           <div className="grid gap-4 sm:grid-cols-2">
             <label className="flex flex-col gap-1.5 text-sm">
               Provider
               <select
                 className={fieldClass}
                 value={draft.aiProvider}
-                onChange={(e) => set('aiProvider', e.target.value as AIProviderId)}
+                onChange={(e) => {
+                  const aiProvider = e.target.value as AIProviderId
+                  setDraft((prev) => ({ ...prev, aiProvider, aiModel: aiProvider === prev.aiProvider ? prev.aiModel : '', providerBaseUrl: '' }))
+                  setStatus('idle')
+                  setConnectionStatus('idle')
+                  setConnectionMessage('')
+                }}
               >
-                <option value="groq">Groq</option>
-                <option value="openai">OpenAI</option>
-                <option value="anthropic">Anthropic</option>
-                <option value="google">Google</option>
-                <option value="local">Local model (Ollama)</option>
+                <option value="groq">Groq (OpenAI-compatible)</option>
+                <option value="openai">OpenAI-compatible hosted</option>
+                <option value="anthropic" disabled>Anthropic (not implemented)</option>
+                <option value="google" disabled>Google (not implemented)</option>
+                <option value="local">Local OpenAI-compatible endpoint</option>
               </select>
             </label>
             <label className="flex flex-col gap-1.5 text-sm">
-              Model
+              Model identifier
               <input
                 className={fieldClass}
                 value={draft.aiModel}
                 onChange={(e) => set('aiModel', e.target.value)}
               />
             </label>
+            <label className="flex flex-col gap-1.5 text-sm sm:col-span-2">
+              Provider base URL (blank uses the provider default)
+              <input
+                className={fieldClass}
+                placeholder={draft.aiProvider === 'local' ? 'http://127.0.0.1:11434/v1' : draft.aiProvider === 'openai' ? 'https://api.openai.com/v1' : 'https://api.groq.com/openai/v1'}
+                value={draft.providerBaseUrl}
+                onChange={(e) => set('providerBaseUrl', e.target.value)}
+              />
+            </label>
+            {draft.aiProvider === 'groq' && (
             <label className="flex flex-col gap-1.5 text-sm sm:col-span-2">
               Groq API key (used by Lookup, Daily Story & Writing Feedback)
               <input
@@ -241,6 +357,7 @@ export function SettingsPage({
                 onChange={(e) => set('groqApiKey', e.target.value)}
               />
             </label>
+            )}
             <label className="flex flex-col gap-1.5 text-sm sm:col-span-2">
               Google Translate API key (optional)
               <input
@@ -252,26 +369,63 @@ export function SettingsPage({
                 onChange={(e) => set('googleApiKey', e.target.value)}
               />
             </label>
-            {draft.aiProvider !== 'groq' && draft.aiProvider !== 'local' && (
+            {(draft.aiProvider === 'openai' || draft.aiProvider === 'local') && (
               <label className="flex flex-col gap-1.5 text-sm sm:col-span-2">
-                {draft.aiProvider} API key
+                {draft.aiProvider === 'local' ? 'Local endpoint API key (optional)' : 'Provider API key'}
                 <input
                   type="password"
                   autoComplete="off"
                   placeholder="sk-…"
                   className={fieldClass}
-                  value={draft.providerApiKey}
-                  onChange={(e) => set('providerApiKey', e.target.value)}
+                  value={draft.aiProvider === 'local' ? draft.localApiKey : draft.providerApiKey}
+                  onChange={(e) => set(draft.aiProvider === 'local' ? 'localApiKey' : 'providerApiKey', e.target.value)}
                 />
               </label>
             )}
           </div>
+          {!['groq', 'openai', 'local'].includes(draft.aiProvider) ? (
+            <p role="alert" className="mt-2 text-xs text-destructive">
+              The selected provider is not implemented. Choose a supported provider before using Lookup, Story, or Writing Feedback.
+            </p>
+          ) : null}
+          <Toggle
+            id="fast-mode"
+            label="Fast lookup (2 examples)"
+            description="Opt in to a smaller initial response. “More examples” generates the remaining three only when requested."
+            checked={draft.fastMode}
+            onChange={(v) => set('fastMode', v)}
+          />
           <p className="mt-2 text-xs text-muted-foreground">
-            Credentials are stored locally in this browser profile only and shared across Popup, Lookup, Story, and Writing Feedback.
+            Credentials stay in local browser storage. Lookup, Story, and Writing Feedback use the selected endpoint and model exactly as configured. Local endpoints never fall back to a hosted provider.
+          </p>
+          <div className="mt-4 flex flex-wrap items-center gap-3">
+            <Button
+              variant="outline"
+              disabled={status === 'saving' || connectionStatus === 'testing' || !['groq', 'openai', 'local'].includes(draft.aiProvider)}
+              onClick={() => void testConnection()}
+            >
+              {connectionStatus === 'testing' ? 'Testing connection…' : 'Save and test connection'}
+            </Button>
+            {connectionStatus !== 'idle' && connectionStatus !== 'testing' && (
+              <p
+                role={connectionStatus === 'error' ? 'alert' : 'status'}
+                className={cn('text-sm', connectionStatus === 'error' ? 'text-destructive' : 'text-mastered')}
+              >
+                {connectionMessage}
+              </p>
+            )}
+          </div>
+          <p className="mt-2 text-xs text-muted-foreground">
+            This saves your settings and sends a short test prompt to the selected model. It does not verify vocabulary quality.
           </p>
         </Panel>
 
-        <Panel title="Pronunciation & FSRS scheduler">
+        <Panel
+          role="tabpanel"
+          id="settings-panel-scheduler"
+          aria-labelledby="settings-tab-scheduler"
+          hidden={activeTab !== 'scheduler'}
+        >
           <div className="grid gap-4 sm:grid-cols-2">
             <label className="flex flex-col gap-1.5 text-sm">
               Speech rate ({draft.pronunciationRate.toFixed(1)}x)
@@ -311,7 +465,7 @@ export function SettingsPage({
             <Toggle
               id="autoplay"
               label="Auto-play pronunciation"
-              description="Speak the word automatically when a flashcard or lookup opens."
+              description="Speak the word automatically when a lookup card opens."
               checked={draft.pronunciationAutoPlay}
               onChange={(v) => set('pronunciationAutoPlay', v)}
             />
@@ -325,7 +479,12 @@ export function SettingsPage({
           </div>
         </Panel>
 
-        <Panel title="Website exclusions & privacy">
+        <Panel
+          role="tabpanel"
+          id="settings-panel-privacy"
+          aria-labelledby="settings-tab-privacy"
+          hidden={activeTab !== 'privacy'}
+        >
           <label className="mb-3 flex flex-col gap-1.5 text-sm">
             Excluded domains (comma or newline separated)
             <textarea
@@ -350,7 +509,7 @@ export function SettingsPage({
             <Toggle
               id="local"
               label="Keep data on this device"
-              description="Vocabulary and reading history stay in local extension storage."
+              description="Vocabulary and reading history stay in local extension storage. This does not disable Groq requests."
               checked={draft.localOnly}
               onChange={(v) => set('localOnly', v)}
             />
@@ -363,22 +522,28 @@ export function SettingsPage({
             />
             <Toggle
               id="capture"
-              label="Auto-capture highlighted words"
-              description="Save words when you double-click them on any site."
+              label="Auto-capture highlighted words (unavailable)"
+              description="Automatic saving is not implemented. Use “Save word” on the lookup card instead."
               checked={draft.autoCapture}
               onChange={(v) => set('autoCapture', v)}
+              disabled
             />
             <Toggle
               id="analytics"
-              label="Share anonymous usage stats"
-              description="Helps improve scheduling. No words or text are included."
+              label="Local AI diagnostics"
+              description="Allow aggregate local AI diagnostics to be read by the extension. No page text, words, or API keys; no remote telemetry."
               checked={draft.analytics}
               onChange={(v) => set('analytics', v)}
             />
           </div>
         </Panel>
 
-        <Panel title="Stored data">
+        <Panel
+          role="tabpanel"
+          id="settings-panel-data"
+          aria-labelledby="settings-tab-data"
+          hidden={activeTab !== 'data'}
+        >
           <div className="flex flex-wrap items-center justify-between gap-3">
             <p className="text-sm leading-relaxed text-muted-foreground">
               {extensionStorage.isExtension()
@@ -427,7 +592,7 @@ export function SettingsPage({
         </Panel>
 
         <div className="flex items-center gap-3">
-          <Button onClick={save} disabled={status === 'saving'}>
+          <Button onClick={() => void save()} disabled={status === 'saving' || connectionStatus === 'testing'}>
             {status === 'saving' ? 'Saving…' : 'Save settings'}
           </Button>
           <p

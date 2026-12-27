@@ -4,8 +4,10 @@ import { Button } from '@/components/ui/button'
 import {
   clearHistory,
   HISTORY_STORAGE_KEY,
-  loadHistory,
-  normalizeHistoryWordKey,
+  HISTORY_REVISION_KEY,
+  historyEntryIdentity,
+  loadHistoryPage,
+  loadHistoryWindow,
   parseHistoryEntries,
   removeHistoryEntry,
 } from '@/lib/history'
@@ -16,43 +18,49 @@ export function HistoryPage() {
   const [entries, setEntries] = useState<HistoryEntry[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [visibleCount, setVisibleCount] = useState(50)
+  const [hasMore, setHasMore] = useState(false)
 
   useEffect(() => {
     let active = true
-    let generation = 0
-
-    void loadHistory().then((items) => {
-      if (active && generation === 0) {
-        setEntries(items)
-        setLoading(false)
-      }
-    })
-
-    const onStorageChanged = (
-      changes: Record<string, chrome.storage.StorageChange>,
-      areaName: string,
-    ) => {
-      if (areaName !== 'local' || !(HISTORY_STORAGE_KEY in changes)) return
-      generation += 1
-      setEntries(parseHistoryEntries(changes[HISTORY_STORAGE_KEY]?.newValue))
+    const refresh = async () => {
+      const next = await loadHistoryWindow(visibleCount)
+      if (!active) return
+      setEntries(next)
+      setHasMore(next.length === visibleCount)
       setLoading(false)
     }
-
+    void refresh()
+    const onStorageChanged = (
+      changes: Record<string, chrome.storage.StorageChange>, areaName: string,
+    ) => {
+      if (areaName !== 'local' || !(HISTORY_STORAGE_KEY in changes || HISTORY_REVISION_KEY in changes)) return
+      if (HISTORY_STORAGE_KEY in changes && !(HISTORY_REVISION_KEY in changes)) {
+        const next = parseHistoryEntries(changes[HISTORY_STORAGE_KEY]?.newValue)
+        setEntries(next.slice(0, visibleCount))
+        setHasMore(next.length > visibleCount)
+        setLoading(false)
+      } else void refresh()
+    }
     chrome.storage.onChanged.addListener(onStorageChanged)
     return () => {
       active = false
       chrome.storage.onChanged.removeListener(onStorageChanged)
     }
-  }, [])
+  }, [visibleCount])
+
+  const handleLoadMore = async () => {
+    const next = await loadHistoryPage(50, entries.length)
+    setEntries((current) => [...current, ...next])
+    setVisibleCount((count) => count + next.length)
+    setHasMore(next.length === 50)
+  }
 
   const handleRemove = async (entry: HistoryEntry) => {
     try {
-      await removeHistoryEntry(entry.word)
-      setEntries((current) =>
-        current.filter(
-          (item) => normalizeHistoryWordKey(item.word) !== normalizeHistoryWordKey(entry.word),
-        ),
-      )
+      const key = historyEntryIdentity(entry)
+      await removeHistoryEntry(key)
+      setEntries((current) => current.filter((item) => historyEntryIdentity(item) !== key))
       setError(null)
     } catch (cause) {
       console.warn('[Vocabuild] Could not remove lookup history entry.', cause)
@@ -61,9 +69,14 @@ export function HistoryPage() {
   }
 
   const handleClear = async () => {
-    await clearHistory()
-    setEntries([])
-    setError(null)
+    try {
+      await clearHistory()
+      setEntries([])
+      setError(null)
+    } catch (cause) {
+      console.warn('[Vocabuild] Could not clear lookup history.', cause)
+      setError('Could not clear lookup history. Try again.')
+    }
   }
 
   return (
@@ -98,12 +111,16 @@ export function HistoryPage() {
           <ul className="divide-y">
             {entries.map((entry) => (
               <li
-                key={`${normalizeHistoryWordKey(entry.word)}:${entry.lookedUpAt}`}
+                key={historyEntryIdentity(entry)}
                 className="p-4"
               >
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">
                     <h2 className="truncate font-medium">{entry.word}</h2>
+                    <p className="text-xs text-muted-foreground">
+                      {(entry.sourceLanguage || entry.result?.language || '?').toUpperCase()} → {entry.targetLang.toUpperCase()}
+                      {entry.result?.lexical ? ` · ${entry.result.lexical.equivalents.join(', ')}` : ' · Legacy meaning; select again in context to refresh'}
+                    </p>
                     <p className="mt-1 text-xs text-muted-foreground">
                       {new Date(entry.lookedUpAt).toLocaleString()}
                     </p>
@@ -142,6 +159,7 @@ export function HistoryPage() {
             ))}
           </ul>
         )}
+        {hasMore && <Button variant="outline" onClick={() => void handleLoadMore()}>Load more</Button>}
       </div>
     </div>
   )

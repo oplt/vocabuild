@@ -592,11 +592,15 @@ describe('dashboard aggregate and pagination queries', () => {
     const DAY = 24 * 60 * 60 * 1000;
 
     function storedWord(word: Word, createdAt: number): WordRow {
+        const dueMs = word.fsrs ? Date.parse(word.fsrs.due) : createdAt;
+        const dueAtMs = Number.isFinite(dueMs) ? dueMs : createdAt;
         return {
             ...word,
             identityKey: word.identityKey ?? `identity-${word.id}`,
             createdAt,
             updatedAt: createdAt,
+            dueAtMs,
+            dueFlag: dueAtMs <= createdAt ? 1 : 0,
         };
     }
 

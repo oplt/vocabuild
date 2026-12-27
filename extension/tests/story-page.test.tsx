@@ -7,11 +7,15 @@ import {SWRConfig} from 'swr'
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest'
 
 import {StoryPage} from '../src/dashboard/pages/story'
+import {providerCacheIdentity, resolveAIProviderConfig} from '../src/lib/ai-policy'
+import {DEFAULT_UNIFIED_SETTINGS} from '../src/lib/settings-repository'
 import {extensionStorage} from '../src/lib/extension-storage'
 import {EXERCISE_ATTEMPTS_STORAGE_KEY} from '../src/lib/fsrs'
 import {
   DAILY_STORIES_STORAGE_KEY,
   getLocalDateKey,
+  getStorySelectionKey,
+  getStoryStorageKey,
   type GeneratedStory,
 } from '../src/lib/story-generator'
 import type {Word} from '../src/lib/vocab-data'
@@ -84,6 +88,21 @@ function makeStory(overrides: Partial<GeneratedStory> = {}): GeneratedStory {
   }
 }
 
+function keyFor(
+  dateKey: string,
+  targetLanguage = 'en',
+  level = 'B2',
+  words = [makeWord('due')],
+): string {
+  return getStoryStorageKey(
+    dateKey,
+    targetLanguage,
+    level,
+    getStorySelectionKey(words),
+    providerCacheIdentity(resolveAIProviderConfig(DEFAULT_UNIFIED_SETTINGS, {requireApiKey: false})),
+  )
+}
+
 function storeStories(stories: Record<string, GeneratedStory>): void {
   window.localStorage.setItem(
     `vocabuild:${DAILY_STORIES_STORAGE_KEY}`,
@@ -129,7 +148,7 @@ describe('StoryPage generation and cache identity', () => {
   it('labels offline stories as vocabulary practice rather than AI', async () => {
     const today = getLocalDateKey()
     storeStories({
-      [`${today}:en:B2`]: makeStory({source: 'offline', title: 'Offline story'}),
+      [keyFor(today)]: makeStory({source: 'offline', title: 'Offline story'}),
     })
 
     renderStory()
@@ -143,7 +162,7 @@ describe('StoryPage generation and cache identity', () => {
     const today = getLocalDateKey()
     storeStories({
       [today]: makeStory({id: 'legacy', title: 'Legacy story'}),
-      [`${today}:en:B2`]: makeStory({id: 'current', title: 'Current story'}),
+      [keyFor(today)]: makeStory({id: 'current', title: 'Current story'}),
     })
 
     renderStory()
@@ -199,7 +218,7 @@ describe('StoryPage generation and cache identity', () => {
     const stored = JSON.parse(
       window.localStorage.getItem(`vocabuild:${DAILY_STORIES_STORAGE_KEY}`) ?? '{}',
     ) as Record<string, GeneratedStory>
-    expect(stored[`${today}:en:B2`]).toEqual(next)
+    expect(stored[keyFor(today)]).toEqual(next)
     expect(stored[today]).toBeUndefined()
   })
 
@@ -226,7 +245,7 @@ describe('StoryPage generation and cache identity', () => {
       id: 'expired-story',
       generatedAt: new Date(Date.now() - 31 * 24 * 60 * 60 * 1000).toISOString(),
     })
-    storeStories({[`${today}:en:B1`]: expired})
+    storeStories({[keyFor(today, 'en', 'B1')]: expired})
     const next = makeStory({id: 'next-story', title: 'Generated story'})
     mocks.generateDailyStory.mockResolvedValue(next)
     const user = userEvent.setup()
@@ -239,8 +258,30 @@ describe('StoryPage generation and cache identity', () => {
     const stored = JSON.parse(
       window.localStorage.getItem(`vocabuild:${DAILY_STORIES_STORAGE_KEY}`) ?? '{}',
     ) as Record<string, GeneratedStory>
-    expect(stored[`${today}:en:B1`]).toBeUndefined()
-    expect(stored[`${today}:en:B2`]).toEqual(next)
+    expect(stored[keyFor(today, 'en', 'B1')]).toBeUndefined()
+    expect(stored[keyFor(today)]).toEqual(next)
+  })
+
+  it('saves a new story when an existing story has a malformed timestamp', async () => {
+    const today = getLocalDateKey()
+    const malformed = makeStory({
+      id: 'malformed-story',
+      generatedAt: null as unknown as string,
+    })
+    storeStories({[keyFor(today, 'en', 'C1')]: malformed})
+    const next = makeStory({id: 'next-story', title: 'Generated story'})
+    mocks.generateDailyStory.mockResolvedValue(next)
+    const user = userEvent.setup()
+    renderStory()
+    await screen.findByText("Ready for today's story")
+
+    await user.click(screen.getAllByRole('button', {name: 'Generate daily story'})[0]!)
+    await screen.findByText('Generated story')
+
+    const stored = JSON.parse(
+      window.localStorage.getItem(`vocabuild:${DAILY_STORIES_STORAGE_KEY}`) ?? '{}',
+    ) as Record<string, GeneratedStory>
+    expect(stored[keyFor(today)]).toEqual(next)
   })
 
   it('resets answers when the story identity changes', async () => {
@@ -254,12 +295,12 @@ describe('StoryPage generation and cache identity', () => {
       explanation: 'Yes.',
     }
     storeStories({
-      [`${today}:en:B2`]: makeStory({
+      [keyFor(today)]: makeStory({
         id: 'english-story',
         title: 'English story',
         exercises: [exercise],
       }),
-      [`${today}:de:B2`]: makeStory({
+      [keyFor(today, 'de')]: makeStory({
         id: 'german-story',
         title: 'German story',
         targetLanguage: 'de',

@@ -10,18 +10,16 @@ parser and the source-language filter are exercised.
 
 from __future__ import annotations
 
-import json
 from concurrent.futures import Future
-from types import SimpleNamespace
 from urllib.parse import unquote
 
 import pytest
 from fastapi.testclient import TestClient
 
 import main
-from models import DEFAULT_EXAMPLE_LABELS, Example, GroqSenseResponse, Meaning, WordEntry
-from services import dictionary, groq_service
-from services.groq_service import GroqServiceError
+from models import DEFAULT_EXAMPLE_LABELS, Example, LookupSenseResponse, LexicalSense, GeneratedEntry, Meaning
+from services import dictionary, lookup_service
+from providers import ProviderError
 
 
 class FakeResponse:
@@ -43,7 +41,8 @@ class FakeWiktionary:
         self.status_code = status_code
         self.requested: list[str] = []
 
-    def get(self, url: str, headers: dict[str, str] | None = None) -> FakeResponse:
+    def get(self, url: str, headers: dict[str, str] | None = None,
+            timeout: float | None = None) -> FakeResponse:
         title = unquote(url.rsplit("/", 1)[-1])
         self.requested.append(title)
         if self.status_code != 200:
@@ -72,9 +71,10 @@ def wiktionary(monkeypatch: pytest.MonkeyPatch) -> FakeWiktionary:
 
 
 @pytest.fixture()
-def client(wiktionary: FakeWiktionary) -> TestClient:
+def client(wiktionary: FakeWiktionary, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     """Fresh client with empty lookup and Wiktionary caches for every test."""
     main.clear_cache()
+    monkeypatch.setenv("GROQ_API_KEY", "test-key")
     with TestClient(main.app) as test_client:
         yield test_client
     main.clear_cache()
@@ -85,18 +85,16 @@ def _generated(
     source_language: str = "nl",
     labels: tuple[str, ...] = DEFAULT_EXAMPLE_LABELS,
     lemma: str | None = None,
-) -> GroqSenseResponse:
-    return GroqSenseResponse(
+) -> LookupSenseResponse:
+    return LookupSenseResponse(
         source_language=source_language,
-        lemma=lemma,
-        sense_summary="Convivial, pleasant atmosphere.",
-        part_of_speech="adjective",
-        entry=WordEntry(
-            part_of_speech="Bijvoeglijk naamwoord",
-            cefr="B1",
-            definition="Pleasant and sociable.",
-            equivalents=["cosy", "sociable"],
+        lexical=LexicalSense(
+            lemma=lemma or "gezellig", unit="gezellig", unit_kind="word",
+            part_of_speech="adjective", definition="Pleasant and sociable.",
+            equivalents=["cosy", "sociable"], candidate_id=None,
         ),
+        sense_note="Convivial, pleasant atmosphere.",
+        entry=GeneratedEntry(cefr="B1"),
         examples=[
             Example(
                 sentence=f"Sentence number {index}.",
@@ -108,15 +106,15 @@ def _generated(
     )
 
 
-def mock_groq(monkeypatch: pytest.MonkeyPatch, generated: GroqSenseResponse) -> list[str]:
+def mock_groq(monkeypatch: pytest.MonkeyPatch, generated: LookupSenseResponse) -> list[str]:
     """Mock Groq and return the list of words it was asked about."""
     words: list[str] = []
 
-    def fake_generate(word, sentence, target_lang, context=""):
+    def fake_generate(word, sentence, target_lang, context="", example_count=5, request_deadline=None):
         words.append(word)
         return generated
 
-    monkeypatch.setattr(groq_service, "generate_examples", fake_generate)
+    monkeypatch.setattr(lookup_service, "generate_examples", fake_generate)
     return words
 
 
@@ -129,8 +127,8 @@ def _lookup_payload(word: str = "gezellig") -> dict[str, str]:
 
 
 def test_health_reports_configuration(client: TestClient, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(groq_service, "is_configured", lambda: True)
-    monkeypatch.setattr(groq_service, "get_model_name", lambda: "test-model")
+    monkeypatch.setattr(lookup_service, "is_configured", lambda: True)
+    monkeypatch.setattr(lookup_service, "get_model_name", lambda: "test-model")
 
     response = client.get("/health")
 
@@ -162,7 +160,9 @@ def test_lookup_returns_generated_examples_and_meanings(
     body = response.json()
     assert body["word"] == "gezellig"
     assert body["language"] == "nl"
-    assert body["sense_summary"] == "Convivial, pleasant atmosphere."
+    assert body["sense_summary"] == "Pleasant and sociable."
+    assert body["senseNote"] == "Convivial, pleasant atmosphere."
+    assert body["lexical"]["partOfSpeech"] == "adjective"
     assert body["entry"]["cefr"] == "B1"
     assert [example["label"] for example in body["examples"]] == list(DEFAULT_EXAMPLE_LABELS)
     # Only Dutch definitions, and the part of speech used in the sentence first.
@@ -194,13 +194,13 @@ def test_lookup_passes_request_fields_to_groq(
 ):
     captured: dict[str, object] = {}
 
-    def fake_generate(word, sentence, target_lang, context=""):
+    def fake_generate(word, sentence, target_lang, context="", example_count=5, request_deadline=None):
         captured.update(
             word=word, sentence=sentence, target_lang=target_lang, context=context
         )
         return _generated()
 
-    monkeypatch.setattr(groq_service, "generate_examples", fake_generate)
+    monkeypatch.setattr(lookup_service, "generate_examples", fake_generate)
 
     payload = _lookup_payload()
     payload["context"] = "Extra context."
@@ -230,14 +230,9 @@ def test_lookup_turns_groq_failure_into_http_error(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ):
     def fail(*args, **kwargs):
-        raise GroqServiceError(
-            message="Too many requests.",
-            code="rate_limited",
-            status_code=429,
-            headers={"Retry-After": "5"},
-        )
+        raise ProviderError("rate_limited", "Too many requests.", 429, "5")
 
-    monkeypatch.setattr(groq_service, "generate_examples", fail)
+    monkeypatch.setattr(lookup_service, "generate_examples", fail)
 
     response = client.post("/lookup", json=_lookup_payload())
 
@@ -281,7 +276,7 @@ def test_lookup_caches_complete_results(
     assert wiktionary.requested == ["gezellig"]
 
 
-def test_lookup_does_not_cache_when_dictionary_is_down(
+def test_lookup_retries_incomplete_enrichment_after_short_ttl(
     client: TestClient,
     wiktionary: FakeWiktionary,
     monkeypatch: pytest.MonkeyPatch,
@@ -291,8 +286,8 @@ def test_lookup_does_not_cache_when_dictionary_is_down(
 
     assert client.post("/lookup", json=_lookup_payload()).status_code == 200
     assert client.post("/lookup", json=_lookup_payload()).status_code == 200
-    # An incomplete result must be looked up again.
-    assert len(words) == 2
+    # A valid lexical core is reused briefly while enrichment is unavailable.
+    assert len(words) == 1
 
 
 @pytest.mark.parametrize(
@@ -361,15 +356,15 @@ def test_lookup_submits_language_specific_dictionary_to_pool(
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
 ):
-    mock_groq(monkeypatch, _generated("de"))
+    mock_groq(monkeypatch, _generated("de", lemma="gift"))
     pool_calls: list[tuple[object, tuple[object, ...]]] = []
     lookup_calls: list[tuple[str, str, bool]] = []
     in_pool = False
 
-    def fake_prefetch(word: str) -> None:
+    def fake_prefetch(word: str, deadline: float | None = None) -> None:
         return None
 
-    def fake_lookup(word: str, language: str) -> list[Meaning]:
+    def fake_lookup(word: str, language: str, deadline: float | None = None) -> list[Meaning]:
         lookup_calls.append((word, language, in_pool))
         return [
             Meaning(
@@ -414,27 +409,7 @@ def test_lookup_preserves_lemma_through_validation(
     monkeypatch: pytest.MonkeyPatch,
 ):
     generated = _generated("nl", lemma="gezellig")
-    content = json.dumps(generated.model_dump(mode="json"))
-    requests: list[dict[str, object]] = []
-
-    def create(**kwargs):
-        requests.append(kwargs)
-        return SimpleNamespace(
-            choices=[
-                SimpleNamespace(
-                    message=SimpleNamespace(content=content),
-                )
-            ],
-            usage=None,
-        )
-
-    fake_client = SimpleNamespace(
-        chat=SimpleNamespace(completions=SimpleNamespace(create=create))
-    )
-    monkeypatch.setattr(groq_service, "_build_client", lambda: fake_client)
-    monkeypatch.setattr(
-        groq_service, "get_model_name", lambda: "openai/gpt-oss-120b"
-    )
+    mock_groq(monkeypatch, generated)
     wiktionary.pages["gezellig"] = {
         "nl": section(("adjective", "Pleasant and sociable."))
     }
@@ -443,5 +418,5 @@ def test_lookup_preserves_lemma_through_validation(
 
     assert response.status_code == 200
     assert response.json()["lemma"] == "gezellig"
-    schema = requests[0]["response_format"]["json_schema"]["schema"]
-    assert schema["properties"]["lemma"] == {"type": "string"}
+    schema = lookup_service.LOOKUP_SCHEMA
+    assert schema["properties"]["lexical"]["properties"]["lemma"] == {"type": "string"}

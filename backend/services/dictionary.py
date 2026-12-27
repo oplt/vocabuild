@@ -6,8 +6,11 @@ import html
 import logging
 import os
 import re
+import threading
+import time
+from collections import OrderedDict
+from concurrent.futures import Future
 from dataclasses import dataclass
-from functools import lru_cache
 from typing import Any, get_args
 from urllib.parse import quote
 
@@ -31,12 +34,24 @@ HTTP_TIMEOUT_SECONDS = 4.0
 MAX_MEANINGS = 6
 MAX_DEFINITION_CHARS = 600
 
+# Dictionary evidence cache. Positive entries live seven days; missing pages
+# live only 15 minutes so a temporarily absent page is retried soon. Network
+# failures are a distinct error state and are never cached as negative evidence.
+DICTIONARY_POSITIVE_TTL_SECONDS = 7 * 24 * 60 * 60
+DICTIONARY_MISSING_TTL_SECONDS = 15 * 60
+DICTIONARY_MAX_ENTRIES = 512
+DICTIONARY_MAX_BYTES = 512 * 1024
+
 # One shared client reuses TLS connections between lookups.
 _http = httpx.Client(timeout=HTTP_TIMEOUT_SECONDS, follow_redirects=True)
 
 
 class DictionaryUnavailable(Exception):
     """A temporary failure, as opposed to a word that has no entry."""
+
+
+class DictionaryDeadlineExceeded(DictionaryUnavailable):
+    """The lookup's shared deadline expired before enrichment completed."""
 
 
 _BLOCK_TAG_RE = re.compile(r"</?(?:li|ol|ul|br|p|div|dl|dd|dt)\b[^>]*>", re.IGNORECASE)
@@ -149,24 +164,173 @@ def _parse_wiktionary_payload(payload: Any) -> dict[str, tuple[_WiktionaryEntry,
     return sections
 
 
-@lru_cache(maxsize=2048)
-def _fetch_wiktionary_sections(title: str) -> dict[str, tuple[_WiktionaryEntry, ...]]:
+@dataclass(frozen=True)
+class _CacheEntry:
+    sections: dict[str, tuple[_WiktionaryEntry, ...]] | None  # None == missing page
+    fetched_at: float
+    ttl_seconds: int
+    size_bytes: int
+
+    def expired(self, now: float) -> bool:
+        return now - self.fetched_at >= self.ttl_seconds
+
+
+class _DictionaryCache:
+    """Time-aware, bounded cache of Wiktionary definition sections.
+
+    Keyed by title (language independent). Positive hits use a long TTL;
+    missing pages use a short TTL so they are retried. Network failures raise
+    ``DictionaryUnavailable`` and are never stored as negative evidence.
+    """
+
+    def __init__(
+        self,
+        *,
+        max_entries: int = DICTIONARY_MAX_ENTRIES,
+        max_bytes: int = DICTIONARY_MAX_BYTES,
+    ) -> None:
+        self._entries: "OrderedDict[str, _CacheEntry]" = OrderedDict()
+        self._max_entries = max_entries
+        self._max_bytes = max_bytes
+        # Sentinel returned by :meth:`get` when a title is not cached, distinct
+        # from a legitimately cached missing page (which stores ``None``).
+        self._NOT_CACHED = object()
+
+    def _size(self, sections: dict[str, tuple[_WiktionaryEntry, ...]] | None) -> int:
+        if sections is None:
+            return 64
+        total = 64 * len(sections)
+        for language, entries in sections.items():
+            total += len(language.encode("utf-8"))
+            for entry in entries:
+                total += len(entry.part_of_speech.encode("utf-8"))
+                for definition in entry.definitions:
+                    total += len(definition.encode("utf-8"))
+        return total
+
+    def _evict(self, needed_bytes: int) -> None:
+        while (
+            len(self._entries) >= self._max_entries
+            or self._total_bytes() + needed_bytes > self._max_bytes
+        ):
+            if not self._entries:
+                break
+            self._entries.popitem(last=False)
+
+    def _total_bytes(self) -> int:
+        return sum(entry.size_bytes for entry in self._entries.values())
+
+    def get(
+        self, title: str, now: float
+    ) -> dict[str, tuple[_WiktionaryEntry, ...]] | None | object:
+        entry = self._entries.get(title)
+        if entry is None or entry.expired(now):
+            return self._NOT_CACHED
+        self._entries.move_to_end(title)
+        return entry.sections
+
+    def set(
+        self,
+        title: str,
+        sections: dict[str, tuple[_WiktionaryEntry, ...]] | None,
+        now: float,
+    ) -> None:
+        ttl = (
+            DICTIONARY_MISSING_TTL_SECONDS
+            if (sections is None or not sections)
+            else DICTIONARY_POSITIVE_TTL_SECONDS
+        )
+        size = self._size(sections)
+        if size > self._max_bytes:
+            return
+        self._evict(size)
+        self._entries[title] = _CacheEntry(
+            sections=sections,
+            fetched_at=now,
+            ttl_seconds=ttl,
+            size_bytes=size,
+        )
+
+    def clear(self) -> None:
+        self._entries.clear()
+
+
+_dictionary_cache = _DictionaryCache()
+_cache_lock = threading.Lock()
+_pending: dict[str, Future[dict[str, tuple[_WiktionaryEntry, ...]]]] = {}
+
+
+def _remaining(deadline: float | None) -> float:
+    if deadline is None:
+        return HTTP_TIMEOUT_SECONDS
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise DictionaryDeadlineExceeded("Dictionary deadline exhausted")
+    return min(HTTP_TIMEOUT_SECONDS, remaining)
+
+
+def _fetch_wiktionary_sections(
+    title: str, deadline: float | None = None
+) -> dict[str, tuple[_WiktionaryEntry, ...]]:
     """Fetch one title and return its definitions per language section.
 
     The result is language independent, so the detected source language can be
-    applied after the (parallel) fetch. Failures raise, so they are not cached.
+    applied after the (parallel) fetch. Results are cached with a TTL; missing
+    pages live briefly and network failures are never cached as evidence.
     """
-    url = WIKTIONARY_DEFINITION_URL.format(word=quote(title, safe=""))
-    headers = {"User-Agent": _user_agent(), "Accept": "application/json"}
+    with _cache_lock:
+        cached = _dictionary_cache.get(title, time.monotonic())
+        if cached is not _dictionary_cache._NOT_CACHED:
+            return cached or {}
+        pending = _pending.get(title)
+        owner = pending is None
+        if owner:
+            pending = Future()
+            _pending[title] = pending
+
+    assert pending is not None
+    if not owner:
+        try:
+            return pending.result(timeout=_remaining(deadline))
+        except TimeoutError as error:
+            raise DictionaryDeadlineExceeded("Dictionary deadline exhausted") from error
+
     try:
-        response = _http.get(url, headers=headers)
+        url = WIKTIONARY_DEFINITION_URL.format(word=quote(title, safe=""))
+        headers = {"User-Agent": _user_agent(), "Accept": "application/json"}
+        try:
+            response = _http.get(url, headers=headers, timeout=_remaining(deadline))
+        except (httpx.HTTPError, ValueError) as exc:
+            raise DictionaryUnavailable(f"Wiktionary request failed: {exc}") from exc
         if response.status_code == 404:
-            return {}
-        if response.status_code >= 400:
+            sections = {}
+        elif response.status_code >= 400:
             raise DictionaryUnavailable(f"Wiktionary HTTP {response.status_code}")
-        return _parse_wiktionary_payload(response.json())
-    except (httpx.HTTPError, ValueError) as exc:
-        raise DictionaryUnavailable(f"Wiktionary request failed: {exc}") from exc
+        else:
+            try:
+                sections = _parse_wiktionary_payload(response.json())
+            except ValueError as exc:
+                raise DictionaryUnavailable(f"Wiktionary returned invalid JSON: {exc}") from exc
+        with _cache_lock:
+            _dictionary_cache.set(title, sections or None, time.monotonic())
+        pending.set_result(sections)
+        return sections
+    except BaseException as error:
+        pending.set_exception(error)
+        raise
+    finally:
+        with _cache_lock:
+            if _pending.get(title) is pending:
+                del _pending[title]
+
+
+def _cache_clear() -> None:
+    """Clear the in-memory dictionary cache (used by tests for isolation)."""
+    with _cache_lock:
+        _dictionary_cache.clear()
+
+
+_fetch_wiktionary_sections.cache_clear = _cache_clear
 
 
 def _candidate_titles(word: str) -> list[str]:
@@ -179,28 +343,29 @@ def _candidate_titles(word: str) -> list[str]:
     return [key]
 
 
-def _get_entries(word: str, language: str) -> tuple[_WiktionaryEntry, ...]:
+def _get_entries(word: str, language: str, deadline: float | None = None) -> tuple[_WiktionaryEntry, ...]:
     for title in _candidate_titles(word):
-        entries = _fetch_wiktionary_sections(title).get(language, ())
+        entries = _fetch_wiktionary_sections(title, deadline).get(language, ())
         if entries:
             return entries
     return ()
 
 
-def prefetch(word: str) -> None:
+def prefetch(word: str, deadline: float | None = None) -> None:
     """Fetch and cache Wiktionary titles so the language filter needs no IO.
 
     Called in the background while Groq detects the source language. Raises
     ``DictionaryUnavailable`` on a temporary failure.
     """
     for title in _candidate_titles(word):
-        if _fetch_wiktionary_sections(title):
+        if _fetch_wiktionary_sections(title, deadline):
             return
 
 
 def _resolve_wiktionary_meanings(
     entries: tuple[_WiktionaryEntry, ...],
     language: str,
+    deadline: float | None = None,
 ) -> list[Meaning]:
     meanings: list[Meaning] = []
     seen: set[str] = set()
@@ -211,10 +376,7 @@ def _resolve_wiktionary_meanings(
         definitions = entry.definitions
         lemma = _extract_lemma(definitions)
         if lemma:
-            try:
-                lemma_entries = _get_entries(lemma, language)
-            except DictionaryUnavailable:
-                lemma_entries = ()
+            lemma_entries = _get_entries(lemma, language, deadline)
             matching = [c for c in lemma_entries if c.part_of_speech == entry.part_of_speech]
             resolved = [d for c in (matching or lemma_entries) for d in c.definitions]
             if resolved:
@@ -229,6 +391,7 @@ def _resolve_wiktionary_meanings(
                 Meaning(
                     part_of_speech=entry.part_of_speech,
                     definition=_shorten(definition),
+                    definition_language="en",
                     source="wiktionary",
                 )
             )
@@ -238,7 +401,7 @@ def _resolve_wiktionary_meanings(
     return meanings
 
 
-def lookup_word(word: str, language: str) -> list[Meaning]:
+def lookup_word(word: str, language: str, deadline: float | None = None) -> list[Meaning]:
     """Return up to six meanings for a word in its detected source language.
 
     ``language`` is the ISO 639-1 code reported by the model; it is never
@@ -251,4 +414,18 @@ def lookup_word(word: str, language: str) -> list[Meaning]:
     if not query or code not in SUPPORTED_SOURCE_LANGUAGES:
         return []
 
-    return _resolve_wiktionary_meanings(_get_entries(query, code), code)
+    return _resolve_wiktionary_meanings(_get_entries(query, code, deadline), code, deadline)
+
+
+def close_client() -> None:
+    """Release the shared HTTP connection pool at app shutdown."""
+    close = getattr(_http, "close", None)
+    if callable(close):
+        close()
+
+
+def open_client() -> None:
+    """Recreate the shared client if a lifespan starts after a shutdown."""
+    global _http
+    if getattr(_http, "is_closed", False):
+        _http = httpx.Client(timeout=HTTP_TIMEOUT_SECONDS, follow_redirects=True)

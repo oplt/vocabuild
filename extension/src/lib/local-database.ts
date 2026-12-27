@@ -1,8 +1,9 @@
 import Dexie, { type Table } from 'dexie';
-import { buildWordIdentityKey } from './word-identity';
+import { buildWordIdentityKey, canonicalCardIdentity } from './word-identity';
 
 import type { FSRSReviewLogEntry, ReviewGrade } from './fsrs';
 import { getLocalDateKey } from './story-generator';
+import type { HistoryEntry } from './types';
 import type { Word } from './vocab-data';
 
 /**
@@ -18,6 +19,10 @@ export interface WordRow extends Omit<Word, 'identityKey'> {
   identityKey: string;
   createdAt: number;
   updatedAt: number;
+  /** Absolute due timestamp in ms, denormalized for indexed due queries. */
+  dueAtMs: number;
+  /** 1 when the word is due now, 0 otherwise. Computed from dueAtMs; may go stale. */
+  dueFlag: 0 | 1;
 }
 
 export interface MetaEntry {
@@ -42,6 +47,22 @@ export interface DailyReviewStats {
   easy: number;
 }
 
+/** A durable history entry stored in IndexedDB (PHASE 4). */
+export interface SenseRow {
+  id: string;
+  scope: string;
+  provenance: 'dictionary-grounded' | 'ai-generated';
+  equivalents: string[];
+  aliases: string[];
+  evidence?: import('./types').SenseEvidence;
+}
+
+export interface HistoryRow extends HistoryEntry {
+  /** Identity key: source lang + word + target lang + sense. Primary key. */
+  identityKey: string;
+  updatedAt: number;
+}
+
 const RATING_FIELDS: Record<ReviewGrade, Exclude<keyof DailyReviewStats, 'day' | 'reviews'>> = {
   again: 'again',
   hard: 'hard',
@@ -54,6 +75,8 @@ class LocalDatabase extends Dexie {
   meta!: Table<MetaEntry, string>;
   reviews!: Table<ReviewRow, string>;
   daily!: Table<DailyReviewStats, string>;
+  history!: Table<HistoryRow, string>;
+  senses!: Table<SenseRow, string>;
 
   constructor() {
     super(DB_NAME);
@@ -104,6 +127,84 @@ class LocalDatabase extends Dexie {
           }
         }
       });
+    // PHASE 4: durable history table with updatedAt index for bounded pagination.
+    // Do not edit the v4 migration above; add a new version instead.
+    this.version(5).stores({
+      words: 'id, identityKey, createdAt, updatedAt, status, [createdAt+id]',
+      meta: 'key',
+      reviews: 'id, reviewedAtMs, day, wordId',
+      daily: 'day',
+      history: 'identityKey, updatedAt, word, targetLang',
+    });
+    this.version(6).stores({
+      words: 'id, identityKey, createdAt, updatedAt, status, [createdAt+id]',
+      meta: 'key',
+      reviews: 'id, reviewedAtMs, day, wordId',
+      daily: 'day',
+      history: 'identityKey, updatedAt, word, targetLang',
+      senses: 'id, scope',
+    }).upgrade(async (tx) => {
+      const words = tx.table<WordRow, string>('words');
+      const senses = tx.table<SenseRow, string>('senses');
+      const rows = await words.toArray();
+      const normalize = (value: string) => value.normalize('NFC').trim().replace(/\s+/gu, ' ').toLocaleLowerCase();
+      const seen = new Set<string>();
+      for (const row of rows) {
+        // Existing cards have no verified sense. Give each a durable legacy ID
+        // without merging cards or changing their review IDs and due dates.
+        const senseId = row.senseId || `legacy:${row.id}`;
+        const key = canonicalCardIdentity({
+          sourceLanguage: row.language ?? '', targetLanguage: row.targetLanguage ?? '',
+          lemma: row.lemma?.trim() || row.term,
+          partOfSpeech: row.partOfSpeech, senseId,
+        });
+        const identityKey = seen.has(key) ? `${key}#${row.id}` : key;
+        seen.add(identityKey);
+        if (row.senseId !== senseId || row.identityKey !== identityKey) {
+          await words.put({ ...row, senseId, identityKey });
+        }
+        if (row.senseId && !row.senseId.startsWith('legacy:') && !(await senses.get(row.senseId))) {
+          const scope = row.senseEvidence
+            ? JSON.stringify(['dict', normalize(row.language ?? ''),
+                normalize(row.lemma?.trim() || row.term), normalize(row.partOfSpeech),
+                normalize(row.senseEvidence.unit)])
+            : JSON.stringify(['ai', normalize(row.language ?? ''),
+                normalize(row.targetLanguage ?? ''),
+                normalize(row.lemma?.trim() || row.term), normalize(row.partOfSpeech)]);
+          await senses.add({
+            id: row.senseId, scope,
+            provenance: row.senseEvidence ? 'dictionary-grounded' : 'ai-generated',
+            equivalents: [...new Set(row.translation.split(',').map(normalize).filter(Boolean))],
+            aliases: row.senseAliases ?? [],
+            ...(row.senseEvidence ? { evidence: row.senseEvidence } : {}),
+          });
+        }
+      }
+    });
+
+    // PHASE 7: indexed denormalized fields for bounded due and search queries.
+    // dueAtMs is the absolute due timestamp; dueFlag is a denormalized hint
+    // that may go stale with time, so due queries use dueAtMs first.
+    this.version(7).stores({
+      words: 'id, identityKey, createdAt, updatedAt, status, [createdAt+id], dueAtMs, [dueFlag+strength], [dueAtMs+id]',
+      meta: 'key',
+      reviews: 'id, reviewedAtMs, day, wordId',
+      daily: 'day',
+      history: 'identityKey, updatedAt, word, targetLang',
+      senses: 'id, scope',
+    }).upgrade(async (tx) => {
+      const words = tx.table<WordRow, string>('words');
+      const rows = await words.toArray();
+      const now = Date.now();
+      for (const row of rows) {
+        const dueMs = row.fsrs ? Date.parse(row.fsrs.due) : now;
+        const dueAtMs = Number.isFinite(dueMs) ? dueMs : now;
+        const dueFlag = dueAtMs <= now ? 1 : 0;
+        if (row.dueAtMs !== dueAtMs || row.dueFlag !== dueFlag) {
+          await words.put({ ...row, dueAtMs, dueFlag });
+        }
+      }
+    });
   }
 }
 
