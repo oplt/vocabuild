@@ -26,7 +26,8 @@ import {
 import { getLexicalGloss } from '../lib/lookup';
 import { getTranslationLabel } from '../lib/settings';
 import { loadUnifiedSettings } from '../lib/settings-repository';
-import type { LookupResult, Meaning, TargetLang } from '../lib/types';
+import { normalizePartOfSpeech } from '../lib/word-identity';
+import type { LookupResult, Meaning, TargetLang, VerbForm } from '../lib/types';
 import { SpeakButton } from './SpeakButton';
 
 const LANGUAGE_META: Record<string, { flag: string; name: string }> = {
@@ -415,7 +416,7 @@ function SourceTag({ kind, label }: { kind: Provenance; label?: string }) {
 type Example = LookupResult['examples'][number];
 
 /** Reads the source sentence and its translation regardless of the exact field names. */
-function readExample(example: Example): { sentence: string; translation: string } {
+function readExample(example: Example): { sentence: string; translation: string; tense?: string } {
   if (typeof example === 'string') return { sentence: example, translation: '' };
   const record = example as unknown as Record<string, unknown>;
   const pick = (...keys: string[]) => {
@@ -425,9 +426,13 @@ function readExample(example: Example): { sentence: string; translation: string 
     }
     return '';
   };
+  const tense = typeof record.tense === 'string' && record.tense.trim()
+    ? record.tense.trim()
+    : undefined;
   return {
     sentence: pick('sentence', 'source', 'text', 'example', 'original'),
     translation: pick('translation', 'target', 'translated', 'meaning'),
+    ...(tense ? { tense } : {}),
   };
 }
 
@@ -481,10 +486,25 @@ function ExampleSentences({
       sx={{ listStyle: 'none', m: 0, mt: 0.75, p: 0, display: 'flex', flexDirection: 'column', gap: 1.5 }}
     >
       {examples.map((example, index) => {
-        const { sentence, translation } = readExample(example);
+        const { sentence, translation, tense } = readExample(example);
         if (!sentence) return null;
         return (
           <Box component="li" key={`${index}-${sentence}`}>
+            {tense ? (
+              <Typography
+                variant="caption"
+                component="p"
+                sx={{
+                  mt: 0.25,
+                  color: 'text.secondary',
+                  fontSize: '0.75rem',
+                  lineHeight: 1.4,
+                  textTransform: 'capitalize',
+                }}
+              >
+                {tense}
+              </Typography>
+            ) : null}
             <Typography
               variant="body1"
               component="p"
@@ -507,6 +527,32 @@ function ExampleSentences({
           </Box>
         );
       })}
+    </Box>
+  );
+}
+
+function VerbForms({ forms }: { forms: readonly VerbForm[] }) {
+  if (forms.length === 0) return null;
+  return (
+    <Box component="section" aria-label="Verb forms" sx={{ mt: 1.25 }}>
+      <Typography variant="caption" component="h3" sx={sectionLabelSx}>
+        Verb forms
+      </Typography>
+      <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.5, mt: 0.25 }}>
+        {forms.map(({ label, form }) => (
+          <Typography
+            key={label}
+            variant="caption"
+            component="span"
+            sx={{ fontSize: '0.75rem', lineHeight: 1.5, color: 'text.secondary' }}
+          >
+            <Box component="span" sx={{ color: 'text.primary', fontWeight: 600 }}>
+              {label}:
+            </Box>{' '}
+            <Box component="span">{form}</Box>
+          </Typography>
+        ))}
+      </Box>
     </Box>
   );
 }
@@ -617,6 +663,9 @@ export function WordCard({
   ).join(' · ');
 
   const primaryPartOfSpeech = data.lexical?.partOfSpeech || groups[0]?.partOfSpeech;
+  const verbForms = normalizePartOfSpeech(primaryPartOfSpeech) === 'verb'
+    ? data.entry?.verb_forms ?? []
+    : [];
   const meta = [
     primaryPartOfSpeech?.toLowerCase(),
     cefrLevel?.toUpperCase(),
@@ -730,6 +779,8 @@ export function WordCard({
             </Typography>
           </Box>
         ) : null}
+
+        <VerbForms forms={verbForms} />
 
         {!gloss && !explanation ? (
           <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5, lineHeight: 1.5 }}>

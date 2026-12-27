@@ -10,6 +10,7 @@ parser and the source-language filter are exercised.
 
 from __future__ import annotations
 
+import json
 from concurrent.futures import Future
 from urllib.parse import unquote
 
@@ -17,7 +18,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import main
-from models import DEFAULT_EXAMPLE_LABELS, Example, LookupSenseResponse, LexicalSense, GeneratedEntry, Meaning
+from models import DEFAULT_EXAMPLE_LABELS, Example, LookupSenseResponse, LexicalSense, GeneratedEntry, Meaning, VerbForm
 from services import dictionary, lookup_service
 from providers import ProviderError
 
@@ -176,6 +177,25 @@ def test_lookup_returns_generated_examples_and_meanings(
     }
 
 
+def test_lookup_preserves_verb_forms_and_example_tenses(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    generated = _generated()
+    generated.lexical.part_of_speech = "verb"
+    generated.entry.verb_forms = [VerbForm(label="present", form="ga")]
+    tenses = ["present", "past", "present perfect", "past perfect", "future"]
+    for example, tense in zip(generated.examples, tenses):
+        example.tense = tense
+    mock_groq(monkeypatch, generated)
+
+    response = client.post("/lookup", json=_lookup_payload())
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["entry"]["verb_forms"] == [{"label": "present", "form": "ga"}]
+    assert [example.get("tense", "") for example in body["examples"]] == tenses
+
+
 def test_lookup_fills_missing_example_labels(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ):
@@ -213,6 +233,17 @@ def test_lookup_passes_request_fields_to_groq(
         "target_lang": "en",
         "context": "Extra context.",
     }
+
+
+def test_lookup_accepts_word_only_request(client: TestClient, monkeypatch: pytest.MonkeyPatch):
+    mock_groq(monkeypatch, _generated("nl"))
+
+    response = client.post(
+        "/lookup",
+        json={"word": "gezellig", "sentence": "", "target_lang": "en"},
+    )
+
+    assert response.status_code == 200
 
 
 def test_lookup_rejects_invalid_body(client: TestClient):
@@ -420,3 +451,57 @@ def test_lookup_preserves_lemma_through_validation(
     assert response.json()["lemma"] == "gezellig"
     schema = lookup_service.LOOKUP_SCHEMA
     assert schema["properties"]["lexical"]["properties"]["lemma"] == {"type": "string"}
+
+
+def _read_log_events(tmp_path):
+    path = tmp_path / "logs.txt"
+    if not path.exists():
+        pytest.fail("Expected backend lookup events in logs.txt")
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+def test_lookup_writes_correlated_safe_logs(
+    client: TestClient,
+    wiktionary: FakeWiktionary,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+):
+    mock_groq(monkeypatch, _generated("nl"))
+    wiktionary.pages["gezellig"] = {
+        "nl": section(("adjective", "Pleasant and sociable.")),
+    }
+
+    response = client.post("/lookup", json=_lookup_payload())
+
+    assert response.status_code == 200
+    events = _read_log_events(tmp_path)
+    lookup_events = [event for event in events if event["entry_point"] == "main.lookup"]
+    assert [event["event"] for event in lookup_events] == ["lookup_started", "lookup_succeeded"]
+    assert len({event["correlation_id"] for event in lookup_events}) == 1
+    assert lookup_events[-1]["target_language"] == "en"
+    assert lookup_events[-1]["example_count"] == 5
+    raw = (tmp_path / "logs.txt").read_text(encoding="utf-8")
+    assert "gezellig" not in raw
+    assert "Het was een gezellige avond" not in raw
+
+
+def test_lookup_failure_logs_safe_error_code(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+):
+    def fail(*args, **kwargs):
+        raise ProviderError("rate_limited", "raw provider secret", 429)
+
+    monkeypatch.setattr(lookup_service, "generate_examples", fail)
+
+    response = client.post("/lookup", json=_lookup_payload())
+
+    assert response.status_code == 429
+    events = _read_log_events(tmp_path)
+    failure = next(event for event in events if event["event"] == "lookup_failed")
+    assert failure["error_code"] == "rate_limited"
+    assert failure["http_status"] == 429
+    raw = (tmp_path / "logs.txt").read_text(encoding="utf-8")
+    assert "raw provider secret" not in raw
+    assert "gezellig" not in raw

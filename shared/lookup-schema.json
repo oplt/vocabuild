@@ -77,6 +77,29 @@
             "type": "string"
           }
         },
+        "verb_forms": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "maxItems": 6,
+          "items": {
+            "type": "object",
+            "properties": {
+              "label": {
+                "type": "string"
+              },
+              "form": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "label",
+              "form"
+            ],
+            "additionalProperties": false
+          }
+        },
         "collocations": {
           "type": "array",
           "items": {
@@ -96,6 +119,7 @@
         "transitivity",
         "register",
         "conjugation",
+        "verb_forms",
         "collocations",
         "synonyms"
       ],
@@ -111,11 +135,18 @@
           },
           "translation": {
             "type": "string"
+          },
+          "tense": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
           "sentence",
-          "translation"
+          "translation",
+          "tense"
         ],
         "additionalProperties": false
       }

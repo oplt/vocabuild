@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
     storageGet: vi.fn(),
     storageSet: vi.fn(),
     checkHealth: vi.fn(),
+    lookupWord: vi.fn(),
     getKeys: vi.fn(),
     lookupDirect: vi.fn(),
     lookupMoreExamplesDirect: vi.fn(),
@@ -46,7 +47,7 @@ const emptyReviewSummary = {
 
 vi.mock('../src/lib/api', async (importOriginal) => {
     const actual = await importOriginal<typeof import('../src/lib/api')>()
-    return {...actual, checkHealth: mocks.checkHealth}
+    return {...actual, checkHealth: mocks.checkHealth, lookupWord: mocks.lookupWord}
 })
 
 vi.mock('../src/lib/direct', () => ({
@@ -119,6 +120,7 @@ beforeEach(() => {
     mocks.storageGet.mockReset().mockResolvedValue({'vocabuild:review-logs': []})
     mocks.storageSet.mockReset()
     mocks.checkHealth.mockReset()
+    mocks.lookupWord.mockReset()
     mocks.getKeys.mockReset()
     mocks.lookupDirect.mockReset()
     mocks.lookupMoreExamplesDirect.mockReset()
@@ -349,7 +351,7 @@ describe('lookup cache identity', () => {
             ],
             sense_summary: context,
         })
-        mocks.lookupDirect.mockImplementation(async ({context}: {context: string}) => ({
+        mocks.lookupWord.mockImplementation(async (_baseUrl: string, {context}: {context: string}) => ({
             ok: true,
             data: resultFor(context),
         }))
@@ -374,7 +376,7 @@ describe('lookup cache identity', () => {
 
         expect(financial).toMatchObject({ok: true, cached: false, sense_summary: 'financial'})
         expect(river).toMatchObject({ok: true, cached: false, sense_summary: 'river'})
-        expect(mocks.lookupDirect).toHaveBeenCalledTimes(2)
+        expect(mocks.lookupWord).toHaveBeenCalledTimes(2)
         // Different contexts produce different cache entries (hashed keys).
         const cacheKeys = Object.keys(stored).filter((k) => k.startsWith('lookup:v3:'))
         expect(cacheKeys).toHaveLength(2)
@@ -446,7 +448,7 @@ describe('lookup cache identity', () => {
             learningLanguage: 'nl',
         })
         mocks.storageGet.mockResolvedValue({})
-        mocks.lookupDirect.mockResolvedValue({
+        mocks.lookupWord.mockResolvedValue({
             ok: true,
             data: {
                 word: 'bank',
@@ -466,7 +468,7 @@ describe('lookup cache identity', () => {
             targetLang: 'en',
         })
 
-        expect(mocks.lookupDirect).toHaveBeenCalledWith({
+        expect(mocks.lookupWord).toHaveBeenCalledWith('http://localhost:8000', {
             word: 'bank',
             sentence: '',
             context: '',
@@ -485,7 +487,7 @@ describe('lookup cache identity', () => {
             learningLanguage: 'nl',
         })
         mocks.storageGet.mockResolvedValue({})
-        mocks.lookupDirect.mockResolvedValue({
+        mocks.lookupWord.mockResolvedValue({
             ok: true,
             data: {
                 word: 'bank',
@@ -505,7 +507,7 @@ describe('lookup cache identity', () => {
             targetLang: 'en',
         })
 
-        expect(mocks.lookupDirect).toHaveBeenCalledWith({
+        expect(mocks.lookupWord).toHaveBeenCalledWith('http://localhost:8000', {
             word: 'bank',
             sentence: 'I deposited money.',
             context: 'financial district',
@@ -515,7 +517,7 @@ describe('lookup cache identity', () => {
 
     it('allows word-only lookup messages', async () => {
         mocks.storageGet.mockResolvedValue({})
-        mocks.lookupDirect.mockResolvedValue({
+        mocks.lookupWord.mockResolvedValue({
             ok: true,
             data: {
                 word: 'bank',
@@ -534,13 +536,33 @@ describe('lookup cache identity', () => {
         })
 
         expect(response).toMatchObject({ ok: true })
-        expect(mocks.lookupDirect).toHaveBeenCalled()
+        expect(mocks.lookupWord).toHaveBeenCalled()
+    })
+
+    it('routes lookups through the configured backend', async () => {
+        mocks.lookupWord.mockResolvedValue({
+            ok: true,
+            data: {
+                word: 'bank', language: 'en', meanings: [],
+                examples: [{sentence: 'Bank.', translation: 'Bank.'}],
+                sense_summary: 'test',
+            },
+        })
+        await import('../src/background/serviceWorker')
+
+        await sendMessage({type: 'LOOKUP', word: 'bank', sentence: '', context: '', targetLang: 'en'})
+
+        expect(mocks.lookupWord).toHaveBeenCalledWith(
+            'http://localhost:8000',
+            expect.objectContaining({word: 'bank', target_lang: 'en'}),
+        )
+        expect(mocks.lookupDirect).not.toHaveBeenCalled()
     })
 
     it('returns lookup result even when chrome.storage.local.set throws a quota error', async () => {
         mocks.storageGet.mockResolvedValue({})
         mocks.storageSet.mockRejectedValue(new Error('QUOTA_BYTES quota exceeded'))
-        mocks.lookupDirect.mockResolvedValueOnce({
+        mocks.lookupWord.mockResolvedValueOnce({
             ok: true,
             data: {
                 word: 'quota',

@@ -32,6 +32,7 @@ extension/.vite/
 # Logs / editor / OS
 *.log
 *.log.*
+logs.txt
 .DS_Store
 Thumbs.db
 .idea/

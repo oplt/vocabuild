@@ -1,7 +1,8 @@
-import type { Example, LexicalSense, LookupResult, Meaning, WordEntry } from './types';
+import type { Example, LexicalSense, LookupResult, Meaning, VerbForm, WordEntry } from './types';
 import type { LexicalCandidate } from './lexical-candidates';
 import { LOOKUP_CONTRACT_VERSION, LOOKUP_PROMPT_VERSION } from './lookup-contract';
 import sourceLanguages from '../../../shared/source-languages.json';
+import { normalizePartOfSpeech } from './word-identity';
 
 const record = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -21,6 +22,32 @@ function terms(value: unknown, maxCount: number, required = false): string[] {
     result.push(term);
   }
   if (result.length > maxCount || (required && !result.length)) throw new Error('Invalid lexical terms');
+  return result;
+}
+
+export function optionalText(value: unknown, max = 64): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'string') throw new Error('Invalid optional label');
+  const cleaned = value.trim();
+  if (cleaned.length > max || /[\r\n]/u.test(cleaned)) throw new Error('Invalid optional label');
+  return cleaned || undefined;
+}
+
+function verbForms(value: unknown): VerbForm[] | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (!Array.isArray(value) || value.length > 6) throw new Error('Invalid verb forms');
+  const result: VerbForm[] = [];
+  const labels = new Set<string>();
+  for (const item of value) {
+    if (!record(item)) throw new Error('Invalid verb form');
+    const label = optionalText(item.label);
+    const form = optionalText(item.form, 120);
+    if (!label || !form) throw new Error('Invalid verb form');
+    const key = label.normalize('NFC').toLocaleLowerCase();
+    if (labels.has(key)) throw new Error('Duplicate verb form label');
+    labels.add(key);
+    result.push({ label, form });
+  }
   return result;
 }
 
@@ -94,11 +121,13 @@ export function normalizeLookup(
   const rawEntry = value.entry;
   const cefr = text(rawEntry.cefr, 16);
   if (!/^(?:[ABC][12])?$/u.test(cefr)) throw new Error('Invalid CEFR estimate');
+  const forms = verbForms(rawEntry.verb_forms);
   const entry: WordEntry = {
     part_of_speech: partOfSpeech, definition, equivalents, cefr,
     mood: text(rawEntry.mood, 64), transitivity: text(rawEntry.transitivity, 64),
     register: text(rawEntry.register, 64),
     conjugation: terms(rawEntry.conjugation, 6),
+    ...(forms ? { verb_forms: forms } : {}),
     collocations: terms(rawEntry.collocations, 3),
     synonyms: terms(rawEntry.synonyms, 4),
   };
@@ -115,9 +144,17 @@ export function normalizeLookup(
     if (!sentence || !translation || sentence.length > 600 || translation.length > 600) {
       throw new Error('Invalid example');
     }
-    return { sentence, translation };
+    const label = optionalText(item.label);
+    const tense = optionalText(item.tense);
+    return { sentence, translation, ...(label ? { label } : {}), ...(tense ? { tense } : {}) };
   });
   assertDistinctExamples(examples, expectedExampleCount);
+  if (normalizePartOfSpeech(partOfSpeech) === 'verb' && examples.every((example) => example.tense)) {
+    const tenses = examples.map((example) => example.tense?.trim().toLocaleLowerCase());
+    if (new Set(tenses).size !== examples.length) {
+      throw new Error('Verb examples must use distinct tenses');
+    }
+  }
   const meanings: Meaning[] = [{ part_of_speech: partOfSpeech, definition, source: candidate ? 'Wiktionary' : 'AI' }];
   const senseNote = text(value.sense_note, 500);
   return {

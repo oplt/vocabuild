@@ -49,4 +49,57 @@ describe('canonical lexical lookup', () => {
     expect(normalizeLookup(value, 'fortuinlijke', [candidate]).lexical?.provenance).toBe('dictionary-grounded');
     expect(() => normalizeLookup(value, 'fortuinlijke', [{ ...candidate, partOfSpeech: 'noun' }])).toThrow();
   });
+
+  it('preserves structured verb forms and tense labels', () => {
+    const tenses = ['present', 'past', 'present perfect', 'past perfect', 'future'];
+    const value = wire({
+      lexical: { ...wire().lexical, lemma: 'gaan', unit: 'gaan', part_of_speech: 'verb' },
+      entry: {
+        ...wire().entry,
+        verb_forms: [
+          { label: 'present', form: 'ga' },
+          { label: 'past', form: 'ging' },
+        ],
+      },
+      examples: tenses.map((tense, index) => ({
+        sentence: `Example sentence ${index}.`,
+        translation: `Example translation ${index}.`,
+        tense,
+      })),
+    });
+
+    const result = normalizeLookup(value, 'gaan');
+
+    expect(result.entry?.verb_forms).toEqual([
+      { label: 'present', form: 'ga' },
+      { label: 'past', form: 'ging' },
+    ]);
+    expect(result.examples.map((example) => example.tense)).toEqual(tenses);
+  });
+
+  it('normalizes nullable strict-schema fields', () => {
+    const value = wire({
+      entry: { ...wire().entry, verb_forms: null },
+      examples: wire().examples.map((example) => ({ ...example, tense: null })),
+    });
+
+    const result = normalizeLookup(value, 'fortuinlijke');
+
+    expect(result.entry?.verb_forms).toBeUndefined();
+    expect(result.examples.every((example) => example.tense === undefined)).toBe(true);
+  });
+
+  it('rejects duplicate tense labels when all five verb examples are labeled', () => {
+    const tenses = ['present', 'present', 'past', 'future', 'present perfect'];
+    const value = wire({
+      lexical: { ...wire().lexical, lemma: 'gaan', unit: 'gaan', part_of_speech: 'verb' },
+      examples: tenses.map((tense, index) => ({
+        sentence: `Example sentence ${index}.`,
+        translation: `Example translation ${index}.`,
+        tense,
+      })),
+    });
+
+    expect(() => normalizeLookup(value, 'gaan')).toThrow('distinct tenses');
+  });
 });

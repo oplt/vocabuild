@@ -342,8 +342,8 @@ describe('history storage', () => {
             cachedAt: 900,
             expiresAt: 2_000,
             targetLang: 'nl',
-            contractVersion: 'lexical-v4',
-            promptVersion: 'lexical-p1',
+            contractVersion: 'lexical-v5',
+            promptVersion: 'lexical-p3',
         };
         localData['lookup:v3:expired'] = {
             data: makeLookupResult('expired'),
@@ -405,8 +405,8 @@ describe('history storage', () => {
             cachedAt: 900,
             expiresAt: 2_000,
             targetLang: 'nl',
-            contractVersion: 'lexical-v4',
-            promptVersion: 'lexical-p1',
+            contractVersion: 'lexical-v5',
+            promptVersion: 'lexical-p3',
         };
 
         const entries = await history.loadHistory();

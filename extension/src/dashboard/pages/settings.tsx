@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { useAppTheme } from '@/components/AppThemeProvider'
 import { Button } from '@/components/ui/button'
+import { BackupControls } from '@/components/BackupControls'
 import { extensionStorage } from '@/lib/extension-storage'
 import { TARGET_LANG_OPTIONS, isTargetLang } from '@/lib/settings'
 import {
@@ -10,14 +11,13 @@ import {
 } from '@/lib/settings-repository'
 import { cn } from '@/lib/utils'
 import type { TestConnectionResponse } from '@/lib/types'
-import type { ThemeMode } from '@/theme'
 import { PageHeader, Panel } from '../primitives'
 
 const fieldClass =
   'h-9 w-full rounded-md border bg-input/20 px-3 text-sm focus-visible:outline-2 focus-visible:outline-ring'
 
 const settingsTabs = [
-  { id: 'learning', label: 'Learning & appearance' },
+  { id: 'learning', label: 'Learning' },
   { id: 'ai', label: 'AI providers & credentials' },
   { id: 'scheduler', label: 'Pronunciation & FSRS scheduler' },
   { id: 'privacy', label: 'Website exclusions & privacy' },
@@ -92,7 +92,7 @@ export function SettingsPage({
   onResetAllLearningData: () => Promise<unknown>
   onLoadDemoVocabulary: () => Promise<unknown>
 }) {
-  const { mode: themeMode, setMode: setThemeMode } = useAppTheme()
+  const { mode: themeMode } = useAppTheme()
   const [draft, setDraft] = useState<UnifiedSettings>(storedSettings)
   const [excludedText, setExcludedText] = useState(() => storedSettings.excludedDomains.join(', '))
   const [status, setStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle')
@@ -232,7 +232,7 @@ export function SettingsPage({
           aria-labelledby="settings-tab-learning"
           hidden={activeTab !== 'learning'}
         >
-          <div className="grid gap-4 sm:grid-cols-2">
+          <div className="grid gap-4 sm:grid-cols-5">
             <label className="flex flex-col gap-1.5 text-sm">
               Learning language
               <select
@@ -276,18 +276,6 @@ export function SettingsPage({
               </select>
             </label>
             <label className="flex flex-col gap-1.5 text-sm">
-              Appearance
-              <select
-                className={fieldClass}
-                value={themeMode}
-                onChange={(e) => void setThemeMode(e.target.value as ThemeMode)}
-              >
-                <option value="system">System</option>
-                <option value="light">Light</option>
-                <option value="dark">Dark</option>
-              </select>
-            </label>
-            <label className="flex flex-col gap-1.5 text-sm">
               Daily review goal
               <input
                 type="number"
@@ -307,7 +295,7 @@ export function SettingsPage({
           aria-labelledby="settings-tab-ai"
           hidden={activeTab !== 'ai'}
         >
-          <div className="grid gap-4 sm:grid-cols-2">
+          <div className="grid gap-4 sm:grid-cols-3">
             <label className="flex flex-col gap-1.5 text-sm">
               Provider
               <select
@@ -336,8 +324,8 @@ export function SettingsPage({
                 onChange={(e) => set('aiModel', e.target.value)}
               />
             </label>
-            <label className="flex flex-col gap-1.5 text-sm sm:col-span-2">
-              Provider base URL (blank uses the provider default)
+            <label className="flex flex-col gap-1.5 text-sm">
+              Base URL (Leave blank for provider default)
               <input
                 className={fieldClass}
                 placeholder={draft.aiProvider === 'local' ? 'http://127.0.0.1:11434/v1' : draft.aiProvider === 'openai' ? 'https://api.openai.com/v1' : 'https://api.groq.com/openai/v1'}
@@ -345,30 +333,32 @@ export function SettingsPage({
                 onChange={(e) => set('providerBaseUrl', e.target.value)}
               />
             </label>
-            {draft.aiProvider === 'groq' && (
-            <label className="flex flex-col gap-1.5 text-sm sm:col-span-2">
-              Groq API key (used by Lookup, Daily Story & Writing Feedback)
-              <input
-                type="password"
-                autoComplete="off"
-                placeholder="gsk_…"
-                className={fieldClass}
-                value={draft.groqApiKey}
-                onChange={(e) => set('groqApiKey', e.target.value)}
-              />
-            </label>
-            )}
-            <label className="flex flex-col gap-1.5 text-sm sm:col-span-2">
-              Google Translate API key (optional)
-              <input
-                type="password"
-                autoComplete="off"
-                placeholder="AIza…"
-                className={fieldClass}
-                value={draft.googleApiKey}
-                onChange={(e) => set('googleApiKey', e.target.value)}
-              />
-            </label>
+            <div className="grid gap-4 sm:col-span-3 sm:grid-cols-2">
+              {draft.aiProvider === 'groq' && (
+              <label className="flex flex-col gap-1.5 text-sm">
+                Groq API key (used by Lookup, Daily Story & Writing Feedback)
+                <input
+                  type="password"
+                  autoComplete="off"
+                  placeholder="gsk_…"
+                  className={fieldClass}
+                  value={draft.groqApiKey}
+                  onChange={(e) => set('groqApiKey', e.target.value)}
+                />
+              </label>
+              )}
+              <label className={`flex flex-col gap-1.5 text-sm${draft.aiProvider === 'groq' ? '' : ' sm:col-span-2'}`}>
+                Google Translate API key (optional)
+                <input
+                  type="password"
+                  autoComplete="off"
+                  placeholder="AIza…"
+                  className={fieldClass}
+                  value={draft.googleApiKey}
+                  onChange={(e) => set('googleApiKey', e.target.value)}
+                />
+              </label>
+            </div>
             {(draft.aiProvider === 'openai' || draft.aiProvider === 'local') && (
               <label className="flex flex-col gap-1.5 text-sm sm:col-span-2">
                 {draft.aiProvider === 'local' ? 'Local endpoint API key (optional)' : 'Provider API key'}
@@ -427,55 +417,59 @@ export function SettingsPage({
           hidden={activeTab !== 'scheduler'}
         >
           <div className="grid gap-4 sm:grid-cols-2">
-            <label className="flex flex-col gap-1.5 text-sm">
-              Speech rate ({draft.pronunciationRate.toFixed(1)}x)
-              <input
-                type="range"
-                min={0.5}
-                max={1.5}
-                step={0.1}
-                value={draft.pronunciationRate}
-                onChange={(e) => set('pronunciationRate', Number(e.target.value))}
-              />
-            </label>
-            <label className="flex flex-col gap-1.5 text-sm">
-              FSRS target retention ({Math.round(draft.fsrsDesiredRetention * 100)}%)
-              <input
-                type="range"
-                min={0.75}
-                max={0.97}
-                step={0.01}
-                value={draft.fsrsDesiredRetention}
-                onChange={(e) => set('fsrsDesiredRetention', Number(e.target.value))}
-              />
-            </label>
-            <label className="flex flex-col gap-1.5 text-sm">
-              Maximum interval (days)
-              <input
-                type="number"
-                min={30}
-                max={36500}
-                className={fieldClass}
-                value={draft.fsrsMaximumInterval}
-                onChange={(e) => set('fsrsMaximumInterval', Number(e.target.value))}
-              />
-            </label>
-          </div>
-          <div className="mt-2 divide-y">
-            <Toggle
-              id="autoplay"
-              label="Auto-play pronunciation"
-              description="Speak the word automatically when a lookup card opens."
-              checked={draft.pronunciationAutoPlay}
-              onChange={(v) => set('pronunciationAutoPlay', v)}
-            />
-            <Toggle
-              id="fuzz"
-              label="FSRS interval fuzzing"
-              description="Slightly spread review intervals to avoid large card clusters on the same day."
-              checked={draft.fsrsEnableFuzz}
-              onChange={(v) => set('fsrsEnableFuzz', v)}
-            />
+            <div className="flex flex-col gap-12">
+              <label className="flex flex-col gap-3 text-sm">
+                Speech rate ({draft.pronunciationRate.toFixed(1)}x)
+                <input
+                  type="range"
+                  min={0.5}
+                  max={1.5}
+                  step={0.1}
+                  value={draft.pronunciationRate}
+                  onChange={(e) => set('pronunciationRate', Number(e.target.value))}
+                />
+              </label>
+              <label className="flex flex-col gap-3 text-sm">
+                FSRS target retention ({Math.round(draft.fsrsDesiredRetention * 100)}%)
+                <input
+                  type="range"
+                  min={0.75}
+                  max={0.97}
+                  step={0.01}
+                  value={draft.fsrsDesiredRetention}
+                  onChange={(e) => set('fsrsDesiredRetention', Number(e.target.value))}
+                />
+              </label>
+            </div>
+            <div className="flex flex-col gap-4">
+              <label className="flex flex-col gap-1.5 text-sm">
+                Maximum interval (days)
+                <input
+                  type="number"
+                  min={30}
+                  max={36500}
+                  className={fieldClass}
+                  value={draft.fsrsMaximumInterval}
+                  onChange={(e) => set('fsrsMaximumInterval', Number(e.target.value))}
+                />
+              </label>
+              <div className="divide-y">
+                <Toggle
+                  id="autoplay"
+                  label="Auto-play pronunciation"
+                  description="Speak the word automatically when a lookup card opens."
+                  checked={draft.pronunciationAutoPlay}
+                  onChange={(v) => set('pronunciationAutoPlay', v)}
+                />
+                <Toggle
+                  id="fuzz"
+                  label="FSRS interval fuzzing"
+                  description="Slightly spread review intervals to avoid large card clusters on the same day."
+                  checked={draft.fsrsEnableFuzz}
+                  onChange={(v) => set('fsrsEnableFuzz', v)}
+                />
+              </div>
+            </div>
           </div>
         </Panel>
 
@@ -583,6 +577,7 @@ export function SettingsPage({
               </Button>
             </div>
           </div>
+          <BackupControls />
           <div className="mt-3 border-t pt-3 text-sm leading-relaxed text-muted-foreground">
             <p className="font-medium text-foreground">Clear vocabulary</p>
             <p>Removes the saved words only. Review history and progress stay.</p>

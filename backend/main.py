@@ -29,6 +29,7 @@ from fastapi.middleware.cors import CORSMiddleware
 load_dotenv(Path(__file__).with_name(".env"), override=False)
 
 try:  # Works with both ``uvicorn main:app`` and ``uvicorn backend.main:app``.
+    from . import log_events
     from .models import (
         DEFAULT_EXAMPLE_LABELS,
         Example,
@@ -42,6 +43,7 @@ try:  # Works with both ``uvicorn main:app`` and ``uvicorn backend.main:app``.
     from .services.lookup_cache import LookupCache
     from .providers import ProviderError, close_providers, configured_provider
 except ImportError:  # pragma: no cover - exercised by ``uvicorn main:app``
+    import log_events  # type: ignore[no-redef]
     from models import (  # type: ignore[no-redef]
         DEFAULT_EXAMPLE_LABELS,
         Example,
@@ -184,6 +186,53 @@ def health() -> HealthResponse:
 )
 def lookup(request: LookupRequest) -> LookupResponse:
     started_at = time.monotonic()
+    with log_events.correlation_context():
+        log_events.log_event(
+            "lookup_started",
+            entry_point="main.lookup",
+            status="started",
+            target_language=request.target_lang,
+        )
+        try:
+            response = _lookup(request)
+        except HTTPException as error:
+            detail = error.detail
+            code = detail.get("code") if isinstance(detail, dict) else None
+            log_events.log_event(
+                "lookup_failed",
+                entry_point="main.lookup",
+                status="error",
+                level="error",
+                error_code=code if isinstance(code, str) else "http_error",
+                http_status=error.status_code,
+                duration_ms=(time.monotonic() - started_at) * 1000,
+            )
+            raise
+        except Exception:
+            log_events.log_event(
+                "lookup_failed",
+                entry_point="main.lookup",
+                status="error",
+                level="error",
+                error_code="internal_error",
+                http_status=500,
+                duration_ms=(time.monotonic() - started_at) * 1000,
+            )
+            raise
+        log_events.log_event(
+            "lookup_succeeded",
+            entry_point="main.lookup",
+            status="success",
+            target_language=request.target_lang,
+            example_count=len(response.examples),
+            meaning_count=len(response.meanings),
+            duration_ms=(time.monotonic() - started_at) * 1000,
+        )
+        return response
+
+
+def _lookup(request: LookupRequest) -> LookupResponse:
+    started_at = time.monotonic()
     try:
         cache_key = _cache_key(
             request.word, request.sentence, request.target_lang, request.context, request.example_count
@@ -276,6 +325,14 @@ def _produce_lookup(request: LookupRequest, started_at: float) -> tuple[LookupRe
         if dictionary_future is not None:
             dictionary_future.cancel()
         logger.warning("Dictionary unavailable error_type=%s", type(error).__name__)
+        log_events.log_event(
+            "dictionary_lookup_failed",
+            entry_point="main._produce_lookup",
+            status="error",
+            level="warning",
+            error_code="deadline_exceeded" if isinstance(error, FutureTimeout) else "dictionary_unavailable",
+            duration_ms=(time.monotonic() - started_at) * 1000,
+        )
         meanings, dictionary_ok = [], False
 
     # Show the part of speech used in this sentence first.
@@ -292,6 +349,7 @@ def _produce_lookup(request: LookupRequest, started_at: float) -> tuple[LookupRe
                 sentence=example.sentence,
                 translation=example.translation,
                 label=example.label.strip() or DEFAULT_EXAMPLE_LABELS[index],
+                tense=example.tense,
             )
             for index, example in enumerate(generated.examples[: request.example_count])
         ],

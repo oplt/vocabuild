@@ -205,6 +205,21 @@ describe('API client', () => {
         expect(JSON.parse(String(init?.body))).toEqual(lookupRequest);
     });
 
+    it('maps frontend example count to the backend contract', async () => {
+        fetchMock.mockResolvedValue(makeResponse(200, lookupResult));
+
+        await lookupWord('http://localhost:8000', {
+            ...lookupRequest,
+            exampleCount: 2,
+            sourceLanguageHint: 'nl',
+        });
+
+        expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual({
+            ...lookupRequest,
+            example_count: 2,
+        });
+    });
+
     it('uses the default backend for a blank health-check URL', async () => {
         fetchMock.mockResolvedValue(
             makeResponse(200, { status: 'ok', groq_configured: true, model: 'test-model' }),

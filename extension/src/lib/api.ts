@@ -6,6 +6,7 @@ import type {
   LookupResult,
   Meaning,
   TestConnectionResponse,
+  VerbForm,
   WordEntry,
 } from './types';
 
@@ -57,12 +58,21 @@ function isExample(value: unknown): value is Example {
     value.sentence.trim().length > 0 &&
     typeof value.translation === 'string' &&
     value.translation.trim().length > 0 &&
-    (value.label === undefined || typeof value.label === 'string')
+    (value.label === undefined || typeof value.label === 'string') &&
+    (value.tense === undefined || typeof value.tense === 'string')
   );
 }
 
 function isStringArray(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((item) => typeof item === 'string');
+}
+
+function isVerbForm(value: unknown): value is VerbForm {
+  return (
+    isRecord(value) &&
+    typeof value.label === 'string' && value.label.trim().length > 0 &&
+    typeof value.form === 'string' && value.form.trim().length > 0
+  );
 }
 
 function isWordEntry(value: unknown): value is WordEntry {
@@ -76,6 +86,8 @@ function isWordEntry(value: unknown): value is WordEntry {
     typeof value.definition === 'string' &&
     isStringArray(value.equivalents) &&
     isStringArray(value.conjugation) &&
+    (value.verb_forms === undefined ||
+      (Array.isArray(value.verb_forms) && value.verb_forms.every(isVerbForm))) &&
     isStringArray(value.collocations) &&
     isStringArray(value.synonyms)
   );
@@ -280,13 +292,20 @@ export async function lookupWord(
 ): Promise<ApiResult<LookupResult>> {
   const baseUrl = normalizeBaseUrl(apiBaseUrl.trim() || DEFAULT_BASE_URL);
   if (!baseUrl) return {ok: false, error: {code: 'invalid_request', message: 'Invalid backend URL. Check settings.'}};
+  const body: Record<string, unknown> = {
+    word: payload.word,
+    sentence: payload.sentence,
+    context: payload.context,
+    target_lang: payload.target_lang,
+  };
+  if (payload.exampleCount !== undefined) body.example_count = payload.exampleCount;
   const responseResult = await fetchWithTimeout(`${baseUrl}/lookup`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       Accept: 'application/json',
     },
-    body: JSON.stringify(payload),
+    body: JSON.stringify(body),
   });
 
   if (!responseResult.ok) return responseResult;

@@ -17,8 +17,10 @@ from urllib.parse import quote
 import httpx
 
 try:  # Package import (``uvicorn backend.main:app``) and script import both work.
+    from .. import log_events
     from ..models import Meaning, TargetLang
 except ImportError:  # pragma: no cover - exercised by ``uvicorn main:app``
+    import log_events  # type: ignore[no-redef]
     from models import Meaning, TargetLang  # type: ignore[no-redef]
 
 logger = logging.getLogger(__name__)
@@ -295,11 +297,14 @@ def _fetch_wiktionary_sections(
         except TimeoutError as error:
             raise DictionaryDeadlineExceeded("Dictionary deadline exhausted") from error
 
+    started_at = time.monotonic()
+    http_status: int | None = None
     try:
         url = WIKTIONARY_DEFINITION_URL.format(word=quote(title, safe=""))
         headers = {"User-Agent": _user_agent(), "Accept": "application/json"}
         try:
             response = _http.get(url, headers=headers, timeout=_remaining(deadline))
+            http_status = response.status_code
         except (httpx.HTTPError, ValueError) as exc:
             raise DictionaryUnavailable(f"Wiktionary request failed: {exc}") from exc
         if response.status_code == 404:
@@ -316,6 +321,22 @@ def _fetch_wiktionary_sections(
         pending.set_result(sections)
         return sections
     except BaseException as error:
+        if isinstance(error, Exception):
+            if isinstance(error, DictionaryDeadlineExceeded):
+                error_code = "deadline_exceeded"
+            elif isinstance(error, DictionaryUnavailable):
+                error_code = "dictionary_unavailable"
+            else:
+                error_code = "dictionary_error"
+            log_events.log_event(
+                "dictionary_request_failed",
+                entry_point="dictionary._fetch_wiktionary_sections",
+                status="error",
+                level="warning",
+                error_code=error_code,
+                http_status=http_status,
+                duration_ms=(time.monotonic() - started_at) * 1000,
+            )
         pending.set_exception(error)
         raise
     finally:

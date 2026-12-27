@@ -43,8 +43,49 @@ def install_adapter(monkeypatch, responses):
 def test_shared_prompt_and_schema():
     assert "target_language" in lookup_service.SYSTEM_PROMPT_TEMPLATE
     assert "fortuinlijke" in lookup_service.SYSTEM_PROMPT_TEMPLATE
+    assert "different tenses" in lookup_service.SYSTEM_PROMPT_TEMPLATE
+    assert "verb_forms" in lookup_service.SYSTEM_PROMPT_TEMPLATE
     assert "lexical" in lookup_service.LOOKUP_SCHEMA["required"]
     assert "source_language" in lookup_service.LOOKUP_SCHEMA["required"]
+    entry_properties = lookup_service.LOOKUP_SCHEMA["properties"]["entry"]["properties"]
+    assert "verb_forms" in entry_properties
+    example_properties = lookup_service.LOOKUP_SCHEMA["properties"]["examples"]["items"]["properties"]
+    assert "tense" in example_properties
+
+
+def test_lookup_schema_is_strict_compatible():
+    entry = lookup_service.LOOKUP_SCHEMA["properties"]["entry"]
+    example = lookup_service.LOOKUP_SCHEMA["properties"]["examples"]["items"]
+    assert "verb_forms" in entry["required"]
+    assert "null" in entry["properties"]["verb_forms"]["type"]
+    assert "tense" in example["required"]
+    assert "null" in example["properties"]["tense"]["type"]
+
+
+def test_nullable_strict_fields_are_normalized():
+    value = payload()
+    value["entry"]["verb_forms"] = None
+    for example in value["examples"]:
+        example["tense"] = None
+
+    parsed = LookupSenseResponse.model_validate(value)
+
+    assert parsed.entry.verb_forms == []
+    assert [example.tense for example in parsed.examples] == [""] * 5
+
+
+def test_verb_forms_and_tense_labels_are_validated():
+    value = payload()
+    value["lexical"]["part_of_speech"] = "verb"
+    value["entry"]["verb_forms"] = [{"label": "present", "form": "ga"}]
+    tenses = ["present", "past", "present perfect", "past perfect", "future"]
+    for example, tense in zip(value["examples"], tenses):
+        example["tense"] = tense
+
+    parsed = LookupSenseResponse.model_validate(value)
+
+    assert parsed.entry.model_dump().get("verb_forms") == [{"label": "present", "form": "ga"}]
+    assert [getattr(example, "tense", "") for example in parsed.examples] == tenses
 
 
 @pytest.mark.parametrize("language", ["EN", "eng", "", "e1", "en-US", "zz"])
@@ -95,3 +136,54 @@ def test_retry_stops_at_shared_deadline(monkeypatch):
         lookup_service.generate_examples("Gift", "Das Gift ist gefährlich.", "en", request_deadline=9.0)
     assert caught.value.code == "timeout"
     assert calls == [1]
+
+
+def _read_log_events(tmp_path):
+    path = tmp_path / "logs.txt"
+    if not path.exists():
+        pytest.fail("Expected backend AI events in logs.txt")
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+def test_generation_writes_safe_success_event(monkeypatch, tmp_path):
+    install_adapter(monkeypatch, [Completion(json.dumps(payload()), "stop", None)])
+
+    result = lookup_service.generate_examples("Gift", "Das Gift ist gefährlich.", "en")
+
+    assert len(result.examples) == 5
+    events = _read_log_events(tmp_path)
+    event = next(event for event in events if event["event"] == "ai_generation_succeeded")
+    assert event["provider"] == "local"
+    assert event["target_language"] == "en"
+    assert event["example_count"] == 5
+    assert event["attempt"] == 1
+    raw = (tmp_path / "logs.txt").read_text(encoding="utf-8")
+    assert "Gift" not in raw
+    assert "Das Gift" not in raw
+    assert "127.0.0.1" not in raw
+
+
+def test_generation_logs_provider_error_without_raw_message(monkeypatch, tmp_path):
+    config = ProviderConfig("local", "http://127.0.0.1:11434/v1", "local-model", "",
+                            ProviderCapabilities("none", False, False, "max_tokens"))
+
+    class FailingAdapter:
+        def complete(self, *_args, **_kwargs):
+            raise ProviderError("generation_failed", "raw provider secret", 502)
+
+    monkeypatch.setattr(lookup_service, "configured_provider", lambda: (config, FailingAdapter()))
+
+    with pytest.raises(ProviderError):
+        lookup_service.generate_examples("Gift", "Das Gift ist gefährlich.", "en")
+
+    events = _read_log_events(tmp_path)
+    attempt = next(event for event in events if event["event"] == "ai_provider_attempt_failed")
+    failure = next(event for event in events if event["event"] == "ai_generation_failed")
+    assert attempt["error_code"] == "generation_failed"
+    assert attempt["provider"] == "local"
+    assert attempt["correlation_id"] == failure["correlation_id"]
+    assert failure["error_code"] == "generation_failed"
+    raw = (tmp_path / "logs.txt").read_text(encoding="utf-8")
+    assert "raw provider secret" not in raw
+    assert "Gift" not in raw
+    assert "127.0.0.1" not in raw

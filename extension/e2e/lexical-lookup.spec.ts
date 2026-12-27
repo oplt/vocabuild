@@ -5,6 +5,7 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { providerCacheIdentity, resolveAIProviderConfig } from '../src/lib/ai-policy';
 
 const SENTENCE = 'De minder fortuinlijke jeugd krijgt extra steun van de overheid.';
 const PAGE_TEXT = `${SENTENCE} Additional context`;
@@ -50,6 +51,51 @@ const runPayload = {
     { sentence: 'We run tests.', translation: 'Wij voeren tests uit.' },
   ],
 };
+
+function backendResult(
+  source: typeof fortuinlijkePayload | typeof runPayload,
+  word: string,
+): Record<string, unknown> {
+  const { lexical, entry } = source;
+  return {
+    word,
+    lemma: lexical.lemma,
+    language: source.source_language,
+    meanings: [{
+      part_of_speech: lexical.part_of_speech,
+      definition: lexical.definition,
+      source: 'AI',
+    }],
+    examples: source.examples.map((example) => ({
+      sentence: example.sentence,
+      translation: example.translation,
+    })),
+    sense_summary: lexical.definition,
+    senseNote: source.sense_note,
+    lexical: {
+      lemma: lexical.lemma,
+      unit: lexical.unit,
+      unitKind: lexical.unit_kind,
+      partOfSpeech: lexical.part_of_speech,
+      definition: lexical.definition,
+      equivalents: lexical.equivalents,
+      candidateId: lexical.candidate_id,
+      provenance: 'ai-generated',
+    },
+    entry: {
+      part_of_speech: lexical.part_of_speech,
+      cefr: entry.cefr,
+      mood: entry.mood,
+      transitivity: entry.transitivity,
+      register: entry.register,
+      definition: lexical.definition,
+      equivalents: lexical.equivalents,
+      conjugation: entry.conjugation,
+      collocations: entry.collocations,
+      synonyms: entry.synonyms,
+    },
+  };
+}
 
 const reviewLog = {
   id: 'e2e-review-keep', wordId: 'review-keep', term: 'keep', rating: 'good', state: 1,
@@ -98,6 +144,28 @@ async function seedSettings(worker: Worker, sendContext: boolean): Promise<void>
 }
 
 async function mockProvider(context: BrowserContext, calls: unknown[]): Promise<void> {
+  // Normal lookups now cross the FastAPI boundary. Return the same normalized
+  // result that the backend would produce, and capture the backend request.
+  await context.route(/^http:\/\/localhost:8000\/lookup/, async (route) => {
+    const payload = route.request().postDataJSON() as {
+      word: string;
+      sentence?: string;
+      context?: string;
+      target_lang?: string;
+      example_count?: 2 | 5;
+    };
+    calls.push(payload);
+    const source = payload.word === 'run' ? runPayload : fortuinlijkePayload;
+    const result = backendResult(source, payload.word);
+    if (payload.example_count === 2) {
+      (result.examples as unknown[]).splice(2);
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify(result),
+    });
+  });
   // Only external HTTPS traffic is intercepted. Localhost pages and
   // chrome-extension:// module imports must remain untouched.
   await context.route(/^https:\/\//, async (route) => {
@@ -122,8 +190,11 @@ async function mockProvider(context: BrowserContext, calls: unknown[]): Promise<
 }
 
 function providerUser(call: unknown): Record<string, unknown> {
-  const body = call as { messages?: Array<{ content?: string }> };
-  return JSON.parse(body.messages?.[1]?.content ?? '{}') as Record<string, unknown>;
+  const body = call as Record<string, unknown> & { messages?: Array<{ content?: string }> };
+  if (body.messages) {
+    return JSON.parse(body.messages[1]?.content ?? '{}') as Record<string, unknown>;
+  }
+  return body;
 }
 
 async function selectWord(page: Page, word: string, origin: string, pageText = PAGE_TEXT): Promise<void> {
@@ -199,24 +270,32 @@ async function cacheKeyForPrompt(call: unknown, promptVersion: string): Promise<
   const versions = JSON.parse(await readFile(resolve('../shared/lookup-version.json'), 'utf8')) as {
     contractVersion: string;
   };
-  const body = call as { model?: string };
+  const config = resolveAIProviderConfig({
+    aiProvider: 'groq',
+    aiModel: 'openai/gpt-oss-120b',
+    groqApiKey: 'e2e-test-key',
+    providerApiKey: '',
+    providerBaseUrl: '',
+  });
   const user = providerUser(call);
   const normalize = (value: unknown) => String(value ?? '').normalize('NFC').trim();
-  // This mirrors lookupCacheKey for a full, context-sharing lookup. The test
-  // first proves that the current prompt reproduces the actual stored key.
+  // Mirror the service worker's full, context-sharing cache identity while
+  // using the backend request captured at the HTTP boundary.
   const serialized = JSON.stringify([
     versions.contractVersion,
     promptVersion,
-    'groq',
-    body.model,
+    config.provider,
+    config.model,
+    providerCacheIdentity(config),
+    'lookup:2048-3072:low',
     'full',
-    user.example_count ?? 5,
+    (user.example_count as 2 | 5 | undefined) ?? 5,
     true,
     '',
     normalize(user.word),
     normalize(user.sentence),
     normalize(user.context),
-    user.target_language_code,
+    user.target_lang,
   ]);
   return `lookup:v3:${createHash('sha256').update(serialized).digest('hex')}`;
 }

@@ -20,7 +20,7 @@ function request(overrides: Partial<LookupRequestPayload> = {}): LookupRequestPa
   };
 }
 
-function content(count: number): Record<string, unknown> {
+function content(count: number) {
   return {
     source_language: 'nl',
     lexical: {
@@ -45,6 +45,25 @@ function content(count: number): Record<string, unknown> {
     examples: Array.from({ length: count }, (_, index) => ({
       sentence: `Sentence ${index + 1}`,
       translation: `Translation ${index + 1}`,
+    })),
+  };
+}
+
+function verbContent(count: number) {
+  const value = content(count);
+  const tenses = ['present', 'past', 'present perfect', 'past perfect', 'future'];
+  return {
+    ...value,
+    lexical: { ...value.lexical, lemma: 'gaan', unit: 'gaan', part_of_speech: 'verb' },
+    entry: {
+      ...value.entry,
+      verb_forms: [{ label: 'present', form: 'ga' }, { label: 'past', form: 'ging' }],
+    },
+    examples: value.examples.map((example, index) => ({
+      ...example,
+      sentence: `Verb sentence ${index + 1}`,
+      translation: `Verb translation ${index + 1}`,
+      tense: tenses[index] ?? 'other',
     })),
   };
 }
@@ -149,6 +168,44 @@ describe('Phase 5 lookup policy', () => {
     expect(payload.example_count).toBe(3);
     expect(payload.source_language_hint).toBe('de');
     expect(payload.existing_example_sentences).toEqual(['Sentence 1', 'Sentence 2']);
+    const exampleSchema = body.response_format.json_schema.schema.properties.examples.items;
+    expect(exampleSchema.required).toEqual(['sentence', 'translation', 'label', 'tense']);
+    expect(exampleSchema.properties.label.type).toEqual(['string', 'null']);
+    expect(exampleSchema.properties.tense.type).toEqual(['string', 'null']);
+  });
+
+  it('keeps complementary tense labels in the fast additional-example flow', async () => {
+    const base = normalizeLookup(verbContent(2), 'gaan', [], 2);
+    fetchMock.mockResolvedValue(
+      groq({
+        examples: [
+          { sentence: 'Present perfect example', translation: 'Present perfect translation', tense: 'present perfect' },
+          { sentence: 'Past perfect example', translation: 'Past perfect translation', tense: 'past perfect' },
+          { sentence: 'Future example', translation: 'Future translation', tense: 'future' },
+        ],
+      }),
+    );
+
+    const result = await lookupMoreExamplesDirect(
+      request({ word: 'gaan', sentence: 'Ik ga naar huis.', exampleCount: 2 }),
+      base,
+    );
+
+    expect(result).toMatchObject({
+      ok: true,
+      data: [
+        { tense: 'present perfect' },
+        { tense: 'past perfect' },
+        { tense: 'future' },
+      ],
+    });
+    const body = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body));
+    expect(body.messages[0].content).toContain('different tenses');
+    const payload = JSON.parse(body.messages[1].content);
+    expect(payload.existing_examples).toEqual([
+      expect.objectContaining({ tense: 'present' }),
+      expect.objectContaining({ tense: 'past' }),
+    ]);
   });
 
   it('accepts Markdown-fenced JSON from a local provider', async () => {

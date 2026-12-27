@@ -25,6 +25,15 @@ export interface Meaning {
 export interface Example {
   sentence: string;
   translation: string;
+  /** Optional pedagogical label supplied by the backend. */
+  label?: string;
+  /** Optional tense label used to distinguish verb examples. */
+  tense?: string;
+}
+
+export interface VerbForm {
+  label: string;
+  form: string;
 }
 
 /** Rich lexical profile for the word in its sentence context. */
@@ -37,6 +46,8 @@ export interface WordEntry {
   definition: string;
   equivalents: string[];
   conjugation: string[];
+  /** Structured verb forms; absent for non-verbs and older cached entries. */
+  verb_forms?: VerbForm[];
   collocations: string[];
   synonyms: string[];
 }

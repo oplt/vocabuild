@@ -9,10 +9,14 @@ import {
   History,
   Layers,
   LayoutGrid,
+  Monitor,
+  Moon,
   NotebookTabs,
   Settings,
   Sparkles,
+  Sun,
 } from 'lucide-react'
+import { useAppTheme } from '@/components/AppThemeProvider'
 import {
   EXERCISE_ATTEMPTS_STORAGE_KEY,
   MAX_EXERCISE_ATTEMPTS,
@@ -21,6 +25,7 @@ import {
   type FSRSReviewLogEntry,
 } from '@/lib/fsrs'
 import { cn } from '@/lib/utils'
+import type { ThemeMode } from '@/theme'
 import { isRtlLanguage } from '@/theme'
 import { OverviewPage } from './pages/overview'
 const VocabularyPage = lazy(() =>
@@ -117,8 +122,21 @@ function getInitialPage(): PageId {
   return 'overview'
 }
 
+const appearanceModes: { mode: ThemeMode; label: string; icon: typeof Sun }[] = [
+  { mode: 'system', label: 'System', icon: Monitor },
+  { mode: 'light', label: 'Light', icon: Sun },
+  { mode: 'dark', label: 'Dark', icon: Moon },
+]
+
 export function AppShell() {
   const [page, setPageState] = useState<PageId>(getInitialPage)
+  const { mode: themeMode, setMode: setThemeMode } = useAppTheme()
+  const currentAppearance =
+    appearanceModes.find((item) => item.mode === themeMode) ?? appearanceModes[0]
+  const nextAppearance =
+    appearanceModes[(appearanceModes.findIndex((item) => item.mode === themeMode) + 1) % appearanceModes.length] ??
+    appearanceModes[0]
+  const AppearanceIcon = currentAppearance?.icon ?? Monitor
 
   function setPage(nextPage: PageId) {
     const url = new URL(window.location.href)
@@ -248,6 +266,17 @@ export function AppShell() {
           </span>
         </div>
         <div className="flex items-center gap-4 text-sm text-muted-foreground">
+          <button
+            type="button"
+            onClick={() => {
+              if (nextAppearance) void setThemeMode(nextAppearance.mode)
+            }}
+            className="flex items-center rounded-full text-foreground hover:text-primary focus-visible:outline-2 focus-visible:outline-ring"
+            aria-label={`Appearance: ${currentAppearance?.label ?? 'System'}. Switch to ${nextAppearance?.label ?? 'System'}`}
+            title={`Appearance: ${currentAppearance?.label ?? 'System'}`}
+          >
+            <AppearanceIcon className="size-5" aria-hidden="true" />
+          </button>
           <span className="flex items-center gap-1.5">
             <span
               aria-hidden="true"

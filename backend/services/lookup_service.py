@@ -12,9 +12,11 @@ from pathlib import Path
 from pydantic import ValidationError
 
 try:
+    from .. import log_events
     from ..models import DEFAULT_EXAMPLE_LABELS, LookupSenseResponse
     from ..providers import ProviderError, configured_provider
 except ImportError:  # pragma: no cover - backend run as a script
+    import log_events  # type: ignore[no-redef]
     from models import DEFAULT_EXAMPLE_LABELS, LookupSenseResponse  # type: ignore[no-redef]
     from providers import ProviderError, configured_provider  # type: ignore[no-redef]
 
@@ -25,6 +27,15 @@ TARGET_LANGUAGE_NAMES = {
     "en": "English", "nl": "Dutch", "de": "German", "fr": "French", "es": "Spanish",
     "it": "Italian", "pt": "Portuguese", "ar": "Arabic", "zh": "Chinese", "ru": "Russian",
 }
+VERB_LABELS = {
+    "verb", "verbs", "phrasal verb", "werkwoord", "werkwoorden", "verbe", "verbo",
+    "verbum", "глагол", "глаголы",
+}
+
+
+def _is_verb_label(value: str) -> bool:
+    normalized = re.sub(r"[^\w]+", " ", value.casefold(), flags=re.UNICODE).strip()
+    return any(re.search(rf"\b{re.escape(label)}\b", normalized) for label in VERB_LABELS)
 
 
 def get_model_name() -> str:
@@ -94,6 +105,10 @@ def _validate_examples(parsed: LookupSenseResponse, *, original_sentence: str,
     for index, example in enumerate(parsed.examples):
         if not example.label.strip():
             example.label = DEFAULT_EXAMPLE_LABELS[index]
+    if _is_verb_label(parsed.lexical.part_of_speech):
+        tenses = [example.tense.strip().casefold() for example in parsed.examples]
+        if all(tenses) and len(set(tenses)) != len(tenses):
+            raise ValueError("verb examples must use distinct tenses")
     return parsed
 
 
@@ -106,8 +121,50 @@ def _retry_delay(value: str | None) -> float:
         return 0.25
 
 
+@log_events.correlation_context()
 def generate_examples(word: str, sentence: str, target_lang: str, context: str = "",
                       example_count: int = 5, request_deadline: float | None = None) -> LookupSenseResponse:
+    started_at = time.monotonic()
+    try:
+        return _generate_examples(
+            word, sentence, target_lang, context, example_count, request_deadline
+        )
+    except ProviderError as error:
+        log_events.log_event(
+            "ai_generation_failed",
+            entry_point="lookup_service.generate_examples",
+            status="error",
+            level="error",
+            error_code=error.code,
+            http_status=error.status_code,
+            duration_ms=(time.monotonic() - started_at) * 1000,
+        )
+        raise
+    except ValueError:
+        log_events.log_event(
+            "ai_generation_failed",
+            entry_point="lookup_service.generate_examples",
+            status="error",
+            level="error",
+            error_code="invalid_request",
+            duration_ms=(time.monotonic() - started_at) * 1000,
+        )
+        raise
+    except Exception:
+        log_events.log_event(
+            "ai_generation_failed",
+            entry_point="lookup_service.generate_examples",
+            status="error",
+            level="error",
+            error_code="internal_error",
+            duration_ms=(time.monotonic() - started_at) * 1000,
+        )
+        raise
+
+
+def _generate_examples(word: str, sentence: str, target_lang: str, context: str = "",
+                       example_count: int = 5, request_deadline: float | None = None) -> LookupSenseResponse:
+    started_at = time.monotonic()
     if example_count not in (2, 5) or target_lang not in TARGET_LANGUAGE_NAMES:
         raise ValueError("invalid lookup generation request")
     config, adapter = configured_provider()
@@ -136,6 +193,18 @@ def generate_examples(word: str, sentence: str, target_lang: str, context: str =
                 temperature=temperature, reasoning_effort=reasoning_effort,
             )
         except ProviderError as error:
+            log_events.log_event(
+                "ai_provider_attempt_failed",
+                entry_point="lookup_service.generate_examples",
+                status="error",
+                level="warning",
+                provider=config.provider,
+                target_language=target_lang,
+                attempt=attempt + 1,
+                error_code=error.code,
+                http_status=error.status_code,
+                duration_ms=(time.monotonic() - started_at) * 1000,
+            )
             if attempt == 0 and error.code in ("rate_limited", "provider_unreachable"):
                 delay = _retry_delay(error.retry_after)
                 if deadline - time.monotonic() > delay + 1:
@@ -146,11 +215,44 @@ def generate_examples(word: str, sentence: str, target_lang: str, context: str =
             raise ProviderError("generation_failed", "Provider refused the lookup.")
         if completion.finish_reason not in (None, "stop"):
             last_error = "the output did not finish normally"
+            log_events.log_event(
+                "ai_response_invalid",
+                entry_point="lookup_service.generate_examples",
+                status="error",
+                level="warning",
+                provider=config.provider,
+                target_language=target_lang,
+                attempt=attempt + 1,
+                error_code="incomplete_response",
+            )
         else:
             try:
-                return _parse_and_validate(completion.content, word, example_count)
+                parsed = _parse_and_validate(completion.content, word, example_count)
             except (ValueError, ValidationError, TypeError) as error:
                 last_error = re.sub(r"\s+", " ", str(error)).strip()[:240]
+                log_events.log_event(
+                    "ai_response_invalid",
+                    entry_point="lookup_service.generate_examples",
+                    status="error",
+                    level="warning",
+                    provider=config.provider,
+                    target_language=target_lang,
+                    attempt=attempt + 1,
+                    error_code="invalid_response",
+                )
+            else:
+                log_events.log_event(
+                    "ai_generation_succeeded",
+                    entry_point="lookup_service.generate_examples",
+                    status="success",
+                    provider=config.provider,
+                    target_language=target_lang,
+                    source_language=parsed.source_language,
+                    example_count=len(parsed.examples),
+                    attempt=attempt + 1,
+                    duration_ms=(time.monotonic() - started_at) * 1000,
+                )
+                return parsed
         if attempt == 0:
             messages.append({"role": "user", "content": _build_corrective_prompt(last_error)})
     raise ProviderError("bad_response", "Provider returned invalid lexical examples.")

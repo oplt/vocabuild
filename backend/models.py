@@ -74,8 +74,9 @@ class LookupRequest(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True, extra="ignore")
 
     word: str = Field(min_length=1, max_length=80, examples=["gezellig"])
+    # Word-only lookups intentionally have no source sentence.
     sentence: str = Field(
-        min_length=1,
+        default="",
         max_length=2000,
         examples=["Het was een gezellige avond met vrienden."],
     )
@@ -114,6 +115,21 @@ class Example(BaseModel):
     # e.g. "Semantic clarity". Older cached results may not have a label; the
     # backend fills the standard label by position in that case.
     label: str = Field(default="", max_length=64)
+    # Optional tense label used when verb examples cover different tenses.
+    tense: str = Field(default="", max_length=64)
+
+    @field_validator("tense", mode="before")
+    @classmethod
+    def normalize_null_tense(cls, value: Any) -> Any:
+        # Groq strict schemas represent non-applicable fields as null.
+        return "" if value is None else value
+
+
+class VerbForm(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    label: str = Field(min_length=1, max_length=64)
+    form: str = Field(min_length=1, max_length=120)
 
 
 class WordEntry(BaseModel):
@@ -136,6 +152,7 @@ class WordEntry(BaseModel):
     equivalents: list[str] = Field(default_factory=list)
     # Present singular, past singular, perfect (verbs only; [] otherwise).
     conjugation: list[str] = Field(default_factory=list)
+    verb_forms: list[VerbForm] = Field(default_factory=list, max_length=MAX_CONJUGATIONS)
     collocations: list[str] = Field(default_factory=list)
     synonyms: list[str] = Field(default_factory=list)
 
@@ -222,6 +239,7 @@ class GeneratedEntry(BaseModel):
     transitivity: str = Field(default="", max_length=64)
     register: str = Field(default="", max_length=64)
     conjugation: list[str] = Field(default_factory=list, max_length=MAX_CONJUGATIONS)
+    verb_forms: list[VerbForm] = Field(default_factory=list, max_length=MAX_CONJUGATIONS)
     collocations: list[str] = Field(default_factory=list, max_length=MAX_COLLOCATIONS)
     synonyms: list[str] = Field(default_factory=list, max_length=MAX_SYNONYMS)
 
@@ -229,6 +247,12 @@ class GeneratedEntry(BaseModel):
     @classmethod
     def normalize_cefr(cls, value: Any) -> str:
         return WordEntry.normalize_cefr(value)
+
+    @field_validator("verb_forms", mode="before")
+    @classmethod
+    def normalize_null_verb_forms(cls, value: Any) -> Any:
+        # Groq strict schemas represent non-applicable fields as null.
+        return [] if value is None else value
 
     @field_validator("conjugation", "collocations", "synonyms")
     @classmethod

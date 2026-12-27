@@ -11,9 +11,9 @@ Select or double-click a word on any web page to open a contextual dictionary ca
 | Part | Location | Stack | Purpose |
 | --- | --- | --- | --- |
 | Chrome/Brave MV3 extension | `extension/` | React 18, TypeScript, Vite, CRXJS, MUI v5 | In-page word card, provider routing, popup settings, offscreen TTS |
-| Standalone FastAPI backend (optional) | `backend/` | FastAPI, Pydantic v2, httpx | Optional HTTP API (`GET /health`, `POST /lookup`) with in-memory LRU cache |
+| FastAPI backend | `backend/` | FastAPI, Pydantic v2, httpx | Extension lookup API (`GET /health`, `POST /lookup`) with in-memory LRU cache |
 
-> **Current mode:** The extension's MV3 service worker calls the selected OpenAI-compatible provider (Groq, a hosted endpoint, or a local endpoint), Wiktionary, and optional Google Cloud Translate directly. The `backend/` FastAPI server is an optional, independently runnable HTTP API for external clients and opt-in live evaluation. Neither path switches providers automatically.
+> **Current mode:** The extension's MV3 service worker sends normal and fast-core lookups to FastAPI `/lookup`. The backend calls its configured OpenAI-compatible provider (Groq, a hosted endpoint, or a local endpoint). Supplemental examples, stories, and connection tests can still call the extension's selected provider directly. The backend must be running for normal extension lookups.
 
 ---
 
@@ -42,7 +42,7 @@ For development with HMR, run `npm run dev` in `extension/`.
 3. Dismiss the card with `Esc`, an outside click, or `X`.
 4. Open the popup and click **History** to view and replay up to 1000 previous lookups in a right-side drawer.
 
-### 3. Optional: Run the FastAPI backend
+### 3. Run the FastAPI backend
 
 ```bash
 python3 -m venv .venv
@@ -59,17 +59,18 @@ uvicorn main:app --reload --port 8000
 
 Endpoints: `GET /health`, `POST /lookup`, and interactive docs at `http://localhost:8000/docs`.
 
-### Direct extension lookup vs optional backend
+### Extension lookup vs direct provider features
 
-- **Direct (extension worker):** selections are sanitized according to `sendContext`, then sent to the selected provider endpoint. Wiktionary evidence is fetched with a bounded deadline; Google Translate is used only for its explicitly configured TTS/missing-dictionary roles. No credentials are sent to the optional backend.
-- **Optional backend:** run `backend/` when you need the FastAPI `POST /lookup` API for another client or the opt-in live evaluator. The extension does not silently switch to this server when it is offline or when a backend URL is present.
+- **Extension lookup:** the service worker sanitizes selections according to `sendContext` and sends them to FastAPI `POST /lookup`. The backend uses its own `AI_PROVIDER`, `AI_BASE_URL`, `AI_MODEL`, and credentials from `backend/.env`; extension API keys are not sent to the backend.
+- **Direct provider features:** supplemental examples, stories, and connection tests can call the extension's selected provider directly. Configure that provider separately when using these features.
+- **Backend requirement:** normal extension lookups require the FastAPI server at the configured `apiBaseUrl`. Backend provider settings must match the provider you want for those lookups.
 
 ---
 
 ## How it works
 
 - **Selection & card UI:** Content script listeners capture a single word, its containing sentence (`Intl.Segmenter`), and ±120 characters of surrounding context, then render `<vocabuild-root>` inside an isolated Shadow DOM.
-- **Lookup & caching:** The service worker (`serviceWorker.ts`) checks a 7-day, versioned `chrome.storage.local` cache whose identity includes sanitized context, target language, provider, endpoint, model, contract/prompt versions, effective generation settings, and task (`full`, `core`, or `examples`). On a miss, `lookupDirect()` (`direct.ts`) calls the selected endpoint to auto-detect `source_language`, generate the lexical sense, and translate into `target_lang`. JSON schema mode is used only where supported; every response is checked against the application contract. The default is five examples; opt-in fast mode starts with two and generates the remaining three only through **More examples**. Meanings come from `en.wiktionary.org` (when `target_lang === 'en'`), optional Google Translate v2 as a missing-dictionary fallback, or the selected model's contextual definition.
+- **Lookup & caching:** The service worker (`serviceWorker.ts`) checks a 7-day, versioned `chrome.storage.local` cache whose identity includes sanitized context, target language, provider, endpoint, model, contract/prompt versions, effective generation settings, and task (`full`, `core`, or `examples`). On a miss, `lookupWord()` (`api.ts`) calls FastAPI, which auto-detects `source_language`, generates the lexical sense, and translates into `target_lang` through its configured provider. JSON schema mode is used only where supported; every response is checked against the application contract. The default is five examples; opt-in fast mode starts with two and generates the remaining three only through **More examples**. Meanings come from `en.wiktionary.org` (when `target_lang === 'en'`), optional Google Translate v2 as a missing-dictionary fallback, or the selected model's contextual definition.
 - **Canonical meaning vs sentence translation:** `lexical` describes the selected unit and its lemma, not the whole phrase. For example, selecting `fortuinlijke` can produce `fortunate`/`lucky`, while the full phrase `minder fortuinlijke` is translated as `less fortunate`; negation and degree modifiers remain in the sentence/example translation. History replays the saved result snapshot without another provider call. Legacy history entries are normalized to stable source/target/sense identities, and legacy `lookup:v2:` cache entries are invalidated once rather than reused.
 - **Pronunciation:** `SpeakButton` sends `SPEAK` with the detected `lang` to the service worker, which creates an `offscreen` document (`offscreen.html` + `offscreen.js`). The offscreen player fetches `audio/mpeg` from `https://translate.google.com/translate_tts` (`tl=<lang>`) in ≤180-character chunks and plays them in order, avoiding host-page CSP restrictions. If remote TTS fails, it falls back to an installed browser voice matching `lang` if available.
 - **History:** Successful lookups are saved with their `LookupResult` snapshot (IndexedDB with a bounded storage fallback, max 1000 entries) so clicking a word in the **History** drawer replays the card without another API call. Cached popup opens throttle history touches.
@@ -123,7 +124,7 @@ vocabuild/
 ## Permissions & privacy
 
 - `storage`: `chrome.storage.sync` retains legacy translation-language settings; `chrome.storage.local` retains API keys and the lookup cache. History uses the extension-origin IndexedDB database (`vocabuild-vocab`) with `vocabuild:history` as a bounded fallback. The history drawer goes through the service worker so it reads the same extension-origin data as the worker.
-- **Lookup cache namespaces:** persistent entries are `lookup:v3:<sha256>` with a 7-day TTL, bounded to 200 entries/2 MiB; `vocabuild:lookup-cache-index` tracks expiry/LRU metadata, and a 50-entry worker-memory cache sits in front. Legacy `lookup:v2:` entries are removed once, with completion recorded in `vocabuild:lookup-cache-v2-migrated`. Wiktionary evidence uses the process-local `wiktionary:1:` namespace (7-day positive/15-minute missing-page TTLs). The optional backend has its own process-local 500-entry TTL/LRU cache, not a Chrome storage namespace. Writing feedback uses `vocabuild:feedback-cache`.
+- **Lookup cache namespaces:** persistent entries are `lookup:v3:<sha256>` with a 7-day TTL, bounded to 200 entries/2 MiB; `vocabuild:lookup-cache-index` tracks expiry/LRU metadata, and a 50-entry worker-memory cache sits in front. Legacy `lookup:v2:` entries are removed once, with completion recorded in `vocabuild:lookup-cache-v2-migrated`. Wiktionary evidence uses the process-local `wiktionary:1:` namespace (7-day positive/15-minute missing-page TTLs). The backend has its own process-local 500-entry TTL/LRU cache, not a Chrome storage namespace. Writing feedback uses `vocabuild:feedback-cache`.
 - **Context privacy (`sendContext`):** when off, the worker removes both sentence and surrounding context before provider input and cache identity; the selected word, source-language hint, and target language remain. When on, it sends the NFC-normalized sentence and only non-redundant context. Local card display and saved history are unaffected. Denied text is checked to stay out of provider bodies, diagnostics, cache envelopes, and cache keys.
 - **Provider support:** Groq and OpenAI-compatible hosted/local endpoints use the shared chat-completions adapter. Select `groq`, `openai`, or `local` in settings; configure the base URL up to `/v1`, model, and a key for hosted services. Local endpoints must be on a private/local address and need no key unless that endpoint requires one. Hosted and local keys are stored separately. **Save and test connection** sends a short prompt through the selected model's chat route; it does not evaluate vocabulary quality. Anthropic and Google generation are disabled until dedicated adapters exist. Unsupported provider IDs return `provider_unsupported`. Google Translate retains its configured TTS/missing-dictionary roles.
 - `offscreen`: plays Google Translate TTS audio in `offscreen.html` so host-page CSPs cannot block playback.

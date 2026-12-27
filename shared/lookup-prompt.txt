@@ -30,5 +30,17 @@ context, create a natural example. Example 2 shows the same sense independently
 where possible. Remaining examples vary usage without switching senses. Allow
 natural inflection and genuine multiword units. If source=target, translate with
 simpler same-language paraphrases. Keep examples concise and distinct.
+
+For verbs (including localized labels such as werkwoord), generate five examples
+in five different tenses. Prefer present, past, present perfect, past perfect,
+and future, using each once. If a tense is not natural in the source language,
+use another genuine tense and label it accurately; never repeat a tense. Set
+each example's tense field to its tense label. For a two-example request, use
+two different tenses; the remaining examples will be requested separately.
+For verbs, also populate entry.verb_forms with up to six useful forms as objects
+with label and form, such as present/ga and past/ging. Always include
+entry.verb_forms and each example's tense field. Use null for verb_forms on
+non-verbs and for tense when no tense label applies; do not omit required fields.
+
 CEFR is an estimate, not a certified level. For Dutch, include a Belgian usage
 or register note only when supported; do not invent regional distinctions.

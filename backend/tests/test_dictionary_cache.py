@@ -3,6 +3,7 @@ bounded entries, and cache isolation between tests."""
 
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -147,3 +148,21 @@ def test_lemma_network_failure_remains_incomplete(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(dictionary, "_get_entries", entries)
     with pytest.raises(dictionary.DictionaryUnavailable):
         dictionary.lookup_word("huizen", "nl")
+
+
+def test_dictionary_failure_writes_safe_event(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    _install(monkeypatch, FakeWiktionary({}, status_code=500))
+
+    with pytest.raises(dictionary.DictionaryUnavailable):
+        dictionary._fetch_wiktionary_sections("private-word")
+
+    path = tmp_path / "logs.txt"
+    if not path.exists():
+        pytest.fail("Expected backend dictionary events in logs.txt")
+    events = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    event = next(event for event in events if event["event"] == "dictionary_request_failed")
+    assert event["error_code"] == "dictionary_unavailable"
+    assert event["http_status"] == 500
+    raw = path.read_text(encoding="utf-8")
+    assert "private-word" not in raw
+    assert "https://" not in raw
