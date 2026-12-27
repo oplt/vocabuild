@@ -156,14 +156,6 @@ async function shadowText(page: Page, host: string): Promise<string> {
   return page.locator(host).evaluate((element) => element.shadowRoot?.textContent ?? '');
 }
 
-async function openHistory(worker: Worker): Promise<void> {
-  await worker.evaluate(async () => {
-    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    if (!tab?.id) throw new Error('No active test tab');
-    await chrome.tabs.sendMessage(tab.id, { type: 'OPEN_HISTORY_DRAWER' });
-  });
-}
-
 async function readIdbStore(worker: Worker, storeName: string): Promise<Record<string, unknown>[]> {
   return worker.evaluate(async (name) => {
     const database = await new Promise<IDBDatabase>((resolveOpen, rejectOpen) => {
@@ -220,7 +212,7 @@ async function cacheKeyForPrompt(call: unknown, promptVersion: string): Promise<
     config.provider,
     config.model,
     providerCacheIdentity(config),
-    'lookup:2048-3072:low',
+    'lookup:2048-3072:low:bounds-v2',
     'full',
     (user.example_count as 2 | 5 | undefined) ?? 5,
     true,
@@ -268,10 +260,6 @@ test('loaded MV3 lookup preserves identity, cache versions, and context privacy'
     const wordsBefore = await readIdbStore(worker, 'words');
     expect(wordsBefore.some((word) => word.lemma === 'fortuinlijk')).toBe(true);
 
-    await openHistory(worker);
-    await expect(page.locator('vocabuild-history-root')).toBeVisible({ timeout: 15_000 });
-    await expect.poll(() => shadowText(page, 'vocabuild-history-root'), { timeout: 15_000 })
-      .toContain('fortuinlijke');
     const historyBefore = await readIdbStore(worker, 'history');
     const historyEntry = historyBefore.find((entry) => {
       const result = entry.result as { lexical?: { lemma?: string } } | undefined;

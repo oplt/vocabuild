@@ -1,6 +1,6 @@
 import '@testing-library/jest-dom/vitest'
 
-import {cleanup, fireEvent, render, screen} from '@testing-library/react'
+import {cleanup, fireEvent, render, screen, waitFor} from '@testing-library/react'
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest'
 
 import {Popup} from '../src/popup/Popup'
@@ -13,13 +13,21 @@ vi.mock('../src/lib/settings', async (importOriginal) => ({
 }))
 
 beforeEach(() => {
+  window.localStorage.clear()
   mocks.loadSettings.mockResolvedValue({targetLang: 'en', enabled: true})
   vi.stubGlobal('chrome', {
     runtime: {
       getURL: vi.fn((path: string) => `chrome-extension://test/${path}`),
       sendMessage: vi.fn(async () => ({ok: false})),
     },
-    tabs: {create: vi.fn(async () => ({}))},
+    tabs: {
+      create: vi.fn(async () => ({})),
+      query: vi.fn(async () => [{id: 42}]),
+      sendMessage: vi.fn(async () => ({ok: true, draft: {
+        title: 'Captured article', url: 'https://example.com/read',
+        text: 'A useful article paragraph for language learning. '.repeat(5),
+      }})),
+    },
   })
   vi.spyOn(window, 'close').mockImplementation(() => undefined)
 })
@@ -41,5 +49,48 @@ describe('popup settings navigation', () => {
     })
     expect(window.close).toHaveBeenCalledOnce()
     expect(screen.queryByLabelText('Groq API key')).not.toBeInTheDocument()
+  })
+
+  it('opens the learning dashboard from the header icon without the more menu', async () => {
+    render(<Popup />)
+    expect(screen.queryByRole('button', {name: 'More actions'})).not.toBeInTheDocument()
+    fireEvent.click(await screen.findByRole('button', {name: 'Learning dashboard'}))
+
+    expect(chrome.tabs.create).toHaveBeenCalledWith({
+      url: 'chrome-extension://test/dashboard.html',
+    })
+  })
+
+  it('opens recent lookups in the dashboard without requesting the in-page drawer', async () => {
+    render(<Popup />)
+    fireEvent.click(await screen.findByRole('button', {name: 'Recent lookups'}))
+
+    await waitFor(() => expect(chrome.tabs.create).toHaveBeenCalledWith({
+      url: 'chrome-extension://test/dashboard.html?page=history',
+    }))
+    expect(chrome.runtime.sendMessage).not.toHaveBeenCalledWith(
+      expect.objectContaining({type: 'OPEN_HISTORY_DRAWER'}),
+    )
+  })
+
+  it('places page actions in the header as icon-only buttons', async () => {
+    render(<Popup />)
+    const header = await screen.findByRole('banner')
+
+    for (const name of ['Open vocabulary library', 'Save page to read later', 'Learning dashboard', 'Settings']) {
+      const button = await screen.findByRole('button', {name})
+      expect(header).toContainElement(button)
+      expect(button).toHaveAttribute('aria-label', name)
+      expect(button).not.toHaveTextContent(name)
+    }
+  })
+
+  it('captures the active page and opens an editable Saved Reads preview', async () => {
+    render(<Popup />)
+    fireEvent.click(await screen.findByRole('button', {name: 'Save page to read later'}))
+
+    await waitFor(() => expect(chrome.tabs.sendMessage).toHaveBeenCalledWith(42, {type: 'CAPTURE_READABLE_PAGE'}))
+    await waitFor(() => expect(chrome.tabs.create).toHaveBeenCalledWith({url: 'chrome-extension://test/dashboard.html?page=reader'}))
+    expect(JSON.parse(window.localStorage.getItem('vocabuild:saved-read-draft') ?? '{}').title).toBe('Captured article')
   })
 })

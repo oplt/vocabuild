@@ -1,5 +1,6 @@
 import type { UnifiedSettings } from './settings-repository';
 import type { LookupRequestPayload } from './types';
+import { boundLookupTextFields } from './text-bound';
 
 /**
  * Sanitizes a lookup payload before it reaches the provider or cache identity.
@@ -17,12 +18,15 @@ export function providerLookupInput(
   settings: Pick<UnifiedSettings, 'sendContext'>,
 ): LookupRequestPayload {
   if (!settings.sendContext) return { ...raw, sentence: '', context: '' };
-  const sentence = raw.sentence.normalize('NFC').trim();
-  const context = raw.context.normalize('NFC').trim();
-  const withoutEllipses = context.replace(/^…|…$/gu, '').trim();
-  return {
+  const bounded = boundLookupTextFields({
     ...raw,
-    sentence,
-    context: !withoutEllipses || sentence.includes(withoutEllipses) ? '' : context,
+    word: raw.word.normalize('NFC').trim(),
+    sentence: raw.sentence.normalize('NFC').trim(),
+    context: raw.context.normalize('NFC').trim(),
+  });
+  const withoutEllipses = bounded.context.replace(/^…|…$/gu, '').trim();
+  return {
+    ...bounded,
+    context: !withoutEllipses || bounded.sentence.includes(withoutEllipses) ? '' : bounded.context,
   };
 }

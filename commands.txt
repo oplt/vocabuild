@@ -14,3 +14,15 @@ Keep any origins already configured in that variable. Then run:
 
 sudo systemctl daemon-reload
 sudo systemctl restart ollama
+
+
+agy
+opencode
+opencode auth logout
+kilo --auto
+kiro-cli chat --trust-all-tools
+kiro-cli logout
+openhands
+agent
+freebuff
+vibe --auto-approve

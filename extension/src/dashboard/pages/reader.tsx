@@ -1,163 +1,112 @@
-import { useMemo, useState } from 'react'
-import { FileUp, Plus } from 'lucide-react'
-import { Button } from '@/components/ui/button'
-import { createNewWordCard } from '@/lib/fsrs'
-import { cn } from '@/lib/utils'
-import { articles, type Word } from '@/lib/vocab-data'
-import { PageHeader, StatusBadge } from '../primitives'
+import { useEffect, useMemo, useState } from 'react';
+import { Check, Plus, Trash2 } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { useExtensionStorage } from '@/hooks/use-extension-storage';
+import { extensionStorage } from '@/lib/extension-storage';
+import { getLexicalGloss } from '@/lib/lookup';
+import { lookupResultToWord } from '@/lib/word-identity';
+import { READ_DRAFT_KEY, SAVED_READS_KEY, normalizeReadDraft, saveRead, updateSavedRead, validSavedReads } from '@/lib/saved-reads';
+import type { LookupResponse, LookupResult, TargetLang } from '@/lib/types';
+import type { Word } from '@/lib/vocab-data';
+import { PageHeader, Panel } from '../primitives';
 
-const normalise = (token: string) =>
-    token.toLowerCase().replace(/[.,:;!?“”"()]/g, '')
+const tokenKey = (text: string) => text.toLocaleLowerCase().replace(/[^\p{L}\p{N}'-]/gu, '');
 
-export function ReaderPage({ words, onAdd }: { words: Word[]; onAdd: (w: Word) => void }) {
-  const [activeId, setActiveId] = useState(articles[0]?.id ?? '')
-  const [selected, setSelected] = useState<string | null>(null)
-  const article = articles.find((a) => a.id === activeId) ?? articles[0]
+export function ReaderPage({ words, targetLang, onAdd }: {
+  words: Word[]; targetLang: TargetLang; onAdd: (word: Word) => Promise<Word>;
+}) {
+  const [storedReads] = useExtensionStorage<unknown>(SAVED_READS_KEY, []);
+  const [storedDraft] = useExtensionStorage<unknown>(READ_DRAFT_KEY, null);
+  const reads = useMemo(() => validSavedReads(storedReads), [storedReads]);
+  const [activeId, setActiveId] = useState('');
+  const [title, setTitle] = useState('');
+  const [text, setText] = useState('');
+  const [draftUrl, setDraftUrl] = useState('');
+  const [selected, setSelected] = useState<{ word: string; sentence: string } | null>(null);
+  const [lookup, setLookup] = useState<LookupResult | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const active = reads.find((read) => read.id === activeId) ?? reads[0];
 
-  if (!article) {
-    return (
-      <div>
-        <PageHeader title="Reader" description="No articles imported yet." />
-      </div>
-    )
-  }
+  useEffect(() => {
+    if (!storedDraft) return;
+    try {
+      const draft = normalizeReadDraft(storedDraft);
+      setTitle(draft.title); setText(draft.text); setDraftUrl(draft.url);
+    } catch { setError('The captured page could not be opened. Try saving it again.'); }
+  }, [storedDraft]);
 
-  // Memoize a normalized term/lemma map so lookups are O(1) per token instead
-  // of O(N) words.find calls on every render. Multiword terms are keyed by
-  // their full normalized form; single-word terms also index their final word
-  // so inflected token lookups still resolve.
-  const termMap = useMemo(() => {
-    const map = new Map<string, Word>()
-    for (const word of words) {
-      const term = word.term.trim()
-      if (!term) continue
-      const key = normalise(term)
-      if (!map.has(key)) map.set(key, word)
-      const lastWord = term.split(/\s+/).pop() ?? ''
-      const lastKey = normalise(lastWord)
-      if (lastKey && !map.has(lastKey)) map.set(lastKey, word)
-    }
-    return map
-  }, [words])
+  const known = lookup && selected && words.find((word) =>
+    tokenKey(word.term) === tokenKey(selected.word) &&
+    word.language?.toLowerCase().split('-')[0] === lookup.language.toLowerCase().split('-')[0]);
 
-  const lookup = (token: string): Word | undefined => {
-    const t = normalise(token)
-    if (!t) return undefined
-    // Exact normalized match only; the broad prefix heuristic that could
-    // identify unrelated words as known is intentionally removed.
-    return termMap.get(t)
-  }
+  const saveDraft = async () => {
+    setError('');
+    try {
+      const saved = await saveRead(normalizeReadDraft({ title, text, url: draftUrl }));
+      setActiveId(saved.id);
+      await extensionStorage.remove(READ_DRAFT_KEY);
+      setTitle(''); setText(''); setDraftUrl('');
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not save reading.'); }
+  };
 
-  const selectedWord = selected ? lookup(selected) : undefined
+  const selectWord = async (word: string, sentence: string) => {
+    if (!active || busy) return;
+    setSelected({ word, sentence }); setLookup(null); setError(''); setBusy(true);
+    try {
+      const response = await chrome.runtime.sendMessage({ type: 'LOOKUP', word, sentence, context: '', targetLang }) as LookupResponse;
+      if (!response?.ok) throw new Error(response?.error.message ?? 'Lookup failed.');
+      const { ok: _ok, cached: _cached, ...result } = response;
+      setLookup(result);
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Lookup failed.'); }
+    finally { setBusy(false); }
+  };
 
-  const save = () => {
-    if (!selected) return
-    const term = normalise(selected)
-    if (!term || lookup(selected)) return
-    onAdd({
-      id: `w${Date.now()}`,
-      term,
-      translation: '—',
-      partOfSpeech: 'noun',
-      example: '',
-      status: 'new',
-      strength: 0,
-      dueInDays: 0,
-      lapses: 0,
-      source: article.title,
-      tags: [],
-      fsrs: createNewWordCard(),
-    })
-  }
+  const saveWord = async () => {
+    if (!active || !selected || !lookup || known || busy) return;
+    setBusy(true); setError('');
+    try {
+      const word = lookupResultToWord(lookup, targetLang, active.title, new Date(), {
+        sourceSentence: selected.sentence, sourceUrl: active.url, sourceTitle: active.title,
+      });
+      await onAdd(word);
+      await updateSavedRead(active.id, 'word');
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not save word.'); }
+    finally { setBusy(false); }
+  };
 
-  return (
-    <div>
-      <PageHeader title="Reader" description="Sample articles only — no articles are imported yet. Saved words are underlined. Select any word to look it up or add it to your collection.">
-        <Button variant="secondary" size="sm" disabled title="Article import is not implemented">
-          <FileUp className="size-4" aria-hidden="true" />
-          Import
-        </Button>
-      </PageHeader>
-
-      <div className="grid gap-4 lg:grid-cols-[16rem_1fr]">
-        <ul className="flex flex-col gap-2" aria-label="Sample articles">
-          {articles.map((a) => (
-            <li key={a.id}>
-              <button
-                type="button"
-                onClick={() => { setActiveId(a.id); setSelected(null) }}
-                aria-current={a.id === activeId ? 'true' : undefined}
-                className={cn(
-                  'w-full rounded-lg border p-3 text-left transition-colors',
-                  a.id === activeId ? 'border-primary bg-accent' : 'bg-card hover:bg-secondary',
-                )}
-              >
-                <p className="text-sm font-medium text-pretty">{a.title}</p>
-                <p className="mt-1 text-xs text-muted-foreground">{a.source}</p>
-                <p className="mt-2 font-mono text-[11px] text-muted-foreground">{a.minutes} min · {a.newWords} new words</p>
-              </button>
-            </li>
-          ))}
-        </ul>
-
-        <div className="grid gap-4 xl:grid-cols-[1fr_16rem]">
-          <article className="rounded-lg border bg-card p-6 md:p-8">
-            <h2 className="mb-1 text-2xl font-semibold tracking-tight text-balance">{article.title}</h2>
-            <p className="mb-6 text-xs text-muted-foreground">{article.source}</p>
-            <div className="flex max-w-prose flex-col gap-4 text-base leading-loose">
-              {article.body.map((para, i) => (
-                <p key={i}>
-                  {para.split(' ').map((token, j) => {
-                    const known = lookup(token)
-                    return (
-                      <span key={j}>
-                        <button
-                          type="button"
-                          onClick={() => setSelected(token)}
-                          className={cn(
-                            'rounded-sm px-0.5 transition-colors hover:bg-accent',
-                            known && 'underline decoration-2 underline-offset-4',
-                            known?.status === 'mastered' && 'decoration-mastered/60',
-                            known?.status === 'learning' && 'decoration-learning',
-                            known?.status === 'new' && 'decoration-new',
-                            selected === token && 'bg-accent',
-                          )}
-                        >
-                          {token}
-                        </button>{' '}
-                      </span>
-                    )
-                  })}
-                </p>
-              ))}
-            </div>
-          </article>
-
-          <aside className="h-fit rounded-lg border bg-card p-4" aria-live="polite">
-            {selected ? (
-              selectedWord ? (
-                <div className="flex flex-col gap-2">
-                  <p className="text-lg font-semibold">{selectedWord.term}</p>
-                  <StatusBadge status={selectedWord.status} />
-                  <p className="text-sm">{selectedWord.translation}</p>
-                  {selectedWord.example && <p className="text-xs leading-relaxed text-muted-foreground italic">{selectedWord.example}</p>}
-                </div>
-              ) : (
-                <div className="flex flex-col gap-3">
-                  <p className="text-lg font-semibold">{normalise(selected)}</p>
-                  <p className="text-sm text-muted-foreground">Not in your collection yet.</p>
-                  <Button size="sm" onClick={save}>
-                    <Plus className="size-4" aria-hidden="true" />
-                    Save word
-                  </Button>
-                </div>
-              )
-            ) : (
-              <p className="text-sm leading-relaxed text-muted-foreground">Select a word in the text to see its details.</p>
-            )}
-          </aside>
-        </div>
-      </div>
+  return <div className="space-y-4">
+    <PageHeader title="Saved Reads" description="Save a web article from the extension toolbar, review its text, and look up words in context." />
+    {!!storedDraft && <Panel title="Review captured page">
+      <p className="mb-3 text-xs text-muted-foreground">Edit the title and text before saving. Only these fields and the source URL are stored on this device. Saved Reads are not part of vocabulary backups.</p>
+      <label className="block text-sm">Title<input className="mt-1 w-full rounded-md border bg-background p-2" value={title} maxLength={200} onChange={(event) => setTitle(event.target.value)} /></label>
+      <label className="mt-3 block text-sm">Article text<textarea className="mt-1 min-h-60 w-full rounded-md border bg-background p-3" value={text} maxLength={12000} onChange={(event) => setText(event.target.value)} /></label>
+      <div className="mt-3 flex gap-2"><Button onClick={() => void saveDraft()}>Save reading</Button><Button variant="outline" onClick={() => void extensionStorage.remove(READ_DRAFT_KEY)}>Discard preview</Button></div>
+    </Panel>}
+    {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+    <div className="grid gap-4 lg:grid-cols-[15rem_1fr]">
+      <Panel title={`Saved (${reads.length})`}>
+        {reads.length === 0 ? <p className="text-sm text-muted-foreground">No saved pages yet. Open an article and choose “Save this page to read later” in the extension toolbar.</p> :
+          <ul className="space-y-2">{reads.map((read) => <li key={read.id}><button type="button" className="w-full rounded-md border p-2 text-left text-sm hover:bg-secondary" aria-current={active?.id === read.id ? 'page' : undefined}
+            onClick={() => { setActiveId(read.id); setSelected(null); setLookup(null); }}><span className="block font-medium">{read.title}</span><span className="text-xs text-muted-foreground">{read.completedAt ? 'Completed' : 'Unread'} · {read.savedWords} words saved</span></button></li>)}</ul>}
+      </Panel>
+      {active && <div className="space-y-4">
+        <Panel title={active.title}>
+          <div className="mb-4 flex flex-wrap items-center gap-2 text-xs"><a className="underline" href={active.url} target="_blank" rel="noopener noreferrer">Open source</a><span>{active.completedAt ? 'Completed' : 'Unread'}</span>
+            <Button size="sm" variant="outline" disabled={!!active.completedAt} onClick={() => void updateSavedRead(active.id, 'complete')}><Check className="size-4" /> Mark read</Button>
+            <Button size="sm" variant="outline" onClick={() => void updateSavedRead(active.id, 'remove')}><Trash2 className="size-4" /> Remove</Button></div>
+          <article className="max-w-prose space-y-4 text-base leading-loose">{active.text.split(/\n\s*\n/u).map((paragraph, index) => <p key={index}>{paragraph.split(/(\s+)/u).map((part, partIndex) => {
+            const word = tokenKey(part);
+            return word ? <button key={partIndex} type="button" className="rounded-sm hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring" onClick={() => void selectWord(word, paragraph)}>{part}</button> : <span key={partIndex}>{part}</span>;
+          })}</p>)}</article>
+        </Panel>
+        <Panel title="Word in context">{!selected ? <p className="text-sm text-muted-foreground">Select a word in the text to look it up.</p> : <div className="space-y-2 text-sm">
+          <p className="font-medium">{selected.word}</p>{busy && <p role="status">Working…</p>}{known && <p>Already saved: {known.translation}</p>}
+          {lookup && <><p>{getLexicalGloss(lookup)}</p><p className="text-xs text-muted-foreground">{lookup.lexical?.definition}</p>
+            {!known && <Button size="sm" disabled={busy} onClick={() => void saveWord()}><Plus className="size-4" /> Save word</Button>}</>}
+        </div>}</Panel>
+      </div>}
     </div>
-  )
+    <p className="text-xs text-muted-foreground">Pilot: {reads.filter((read) => read.completedAt).length} readings completed · {reads.reduce((sum, read) => sum + read.savedWords, 0)} words saved.</p>
+  </div>;
 }

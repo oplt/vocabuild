@@ -1,5 +1,5 @@
-import { useEffect, useId, useState } from 'react';
-import type { ReactNode, Ref } from 'react';
+import { useEffect, useId, useRef, useState } from "react";
+import type { ReactNode, Ref } from "react";
 import {
   Box,
   Button,
@@ -7,8 +7,9 @@ import {
   Collapse,
   IconButton,
   Typography,
-} from '@mui/material';
-import { alpha } from '@mui/material/styles';
+  useMediaQuery,
+} from "@mui/material";
+import { alpha } from "@mui/material/styles";
 import {
   BookmarkCheck,
   BookmarkPlus,
@@ -21,33 +22,33 @@ import {
   Sparkles,
   Wrench,
   X,
-} from 'lucide-react';
+} from "lucide-react";
 
-import { getLexicalGloss } from '../lib/lookup';
-import { getTranslationLabel } from '../lib/settings';
-import { loadUnifiedSettings } from '../lib/settings-repository';
-import { normalizePartOfSpeech } from '../lib/word-identity';
-import type { LookupResult, Meaning, TargetLang, VerbForm } from '../lib/types';
-import { SpeakButton } from './SpeakButton';
+import { getLexicalGloss } from "../lib/lookup";
+import { getTranslationLabel } from "../lib/settings";
+import { loadUnifiedSettings } from "../lib/settings-repository";
+import { normalizePartOfSpeech } from "../lib/word-identity";
+import type { LookupResult, Meaning, TargetLang, VerbForm } from "../lib/types";
+import { SpeakButton } from "./SpeakButton";
 
 const LANGUAGE_META: Record<string, { flag: string; name: string }> = {
-  nl: { flag: '🇳🇱', name: 'Dutch' },
-  en: { flag: '🇬🇧', name: 'English' },
-  de: { flag: '🇩🇪', name: 'German' },
-  fr: { flag: '🇫🇷', name: 'French' },
-  es: { flag: '🇪🇸', name: 'Spanish' },
-  it: { flag: '🇮🇹', name: 'Italian' },
-  pt: { flag: '🇵🇹', name: 'Portuguese' },
-  pl: { flag: '🇵🇱', name: 'Polish' },
-  tr: { flag: '🇹🇷', name: 'Turkish' },
-  uk: { flag: '🇺🇦', name: 'Ukrainian' },
-  ru: { flag: '🇷🇺', name: 'Russian' },
+  nl: { flag: "🇳🇱", name: "Dutch" },
+  en: { flag: "🇬🇧", name: "English" },
+  de: { flag: "🇩🇪", name: "German" },
+  fr: { flag: "🇫🇷", name: "French" },
+  es: { flag: "🇪🇸", name: "Spanish" },
+  it: { flag: "🇮🇹", name: "Italian" },
+  pt: { flag: "🇵🇹", name: "Portuguese" },
+  pl: { flag: "🇵🇱", name: "Polish" },
+  tr: { flag: "🇹🇷", name: "Turkish" },
+  uk: { flag: "🇺🇦", name: "Ukrainian" },
+  ru: { flag: "🇷🇺", name: "Russian" },
 };
 
 function languageMeta(code: string | undefined, fallbackName?: string) {
-  const key = (code ?? '').toLowerCase().split('-')[0] ?? '';
+  const key = (code ?? "").toLowerCase().split("-")[0] ?? "";
   return (
-    LANGUAGE_META[key] ?? { flag: '', name: fallbackName ?? key.toUpperCase() }
+    LANGUAGE_META[key] ?? { flag: "", name: fallbackName ?? key.toUpperCase() }
   );
 }
 
@@ -59,10 +60,10 @@ function LanguagePair({ from, to }: { from: string; to: string }) {
       variant="body2"
       component="p"
       sx={{
-        display: 'flex',
-        alignItems: 'center',
+        display: "flex",
+        alignItems: "center",
         gap: 0.75,
-        color: 'text.secondary',
+        color: "text.secondary",
         lineHeight: 1.4,
         minWidth: 0,
       }}
@@ -82,8 +83,11 @@ function LanguagePair({ from, to }: { from: string; to: string }) {
 
 const iconButtonSx = {
   flexShrink: 0,
-  color: 'text.secondary',
-  '&:hover': { color: 'text.primary', bgcolor: 'action.hover' },
+  width: 36,
+  height: 36,
+  borderRadius: "10px",
+  color: "text.primary",
+  "&:hover": { color: "text.primary", bgcolor: "action.hover" },
 } as const;
 
 interface WordCardFrameProps {
@@ -113,8 +117,8 @@ interface WordCardFrameProps {
  */
 export function WordCardFrame({
   word,
-  lang = 'nl',
-  targetLang = 'en',
+  lang = "nl",
+  targetLang = "en",
   meta,
   onClose,
   saved = false,
@@ -129,6 +133,7 @@ export function WordCardFrame({
   children,
 }: WordCardFrameProps) {
   const titleId = useId();
+  const hasFooter = Boolean(footer || onToggleSave);
 
   return (
     <Card
@@ -136,56 +141,60 @@ export function WordCardFrame({
       elevation={0}
       role="dialog"
       aria-labelledby={titleId}
+      onKeyDown={(event) => {
+        if (event.key === "Escape") {
+          event.stopPropagation();
+          onClose();
+        }
+      }}
       sx={{
-        pointerEvents: 'auto',
-        width: '100%',
+        pointerEvents: "auto",
+        width: "100%",
         maxWidth: 380,
-        maxHeight: `${Math.max(200, maxHeight)}px`,
-        display: 'flex',
-        flexDirection: 'column',
-        overflow: 'hidden',
-        borderRadius: '14px',
-        border: '1px solid',
-        borderColor: 'divider',
-        bgcolor: 'background.paper',
-        color: 'text.primary',
+        boxSizing: "border-box",
+        maxHeight: `min(${Math.max(0, maxHeight)}px, 100dvh)`,
+        display: "flex",
+        flexDirection: "column",
+        overflow: "hidden",
+        borderRadius: "14px",
+        border: "1px solid",
+        borderColor: "divider",
+        bgcolor: "background.paper",
+        color: "text.primary",
+        "& .MuiButtonBase-root.Mui-focusVisible": {
+          outline: "2px solid",
+          outlineColor: "primary.main",
+          outlineOffset: -2,
+        },
+        "& .MuiButton-root": { textTransform: "none", borderRadius: "10px" },
+        "@media (prefers-reduced-motion: reduce)": {
+          "& *, & *::before, & *::after": {
+            transition: "none !important",
+            animation: "none !important",
+          },
+        },
         boxShadow:
-          '0 20px 50px rgba(0, 0, 0, 0.35), 0 2px 8px rgba(0, 0, 0, 0.18)',
+          "0 20px 50px rgba(0, 0, 0, 0.35), 0 2px 8px rgba(0, 0, 0, 0.18)",
       }}
     >
-      <Box sx={{ flexShrink: 0, px: 2, pt: 1.5 }}>
-        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+      <Box sx={{ flexShrink: 0, px: 2, pt: 1.25 }}>
+        <Box sx={{ display: "flex", alignItems: "center", gap: 0.5 }}>
           <Box sx={{ flex: 1, minWidth: 0 }}>
             <LanguagePair from={lang} to={targetLang} />
           </Box>
-
-          {onToggleSave ? (
-            <IconButton
-              type="button"
-              size="small"
-              aria-label={saved ? 'Remove saved word' : 'Save word'}
-              aria-pressed={saved}
-              title={saved ? 'Saved' : 'Save word'}
-              onClick={onToggleSave}
-              sx={{ ...iconButtonSx, color: saved ? 'text.primary' : 'text.secondary' }}
-            >
-              {saved ? (
-                <BookmarkCheck size={17} strokeWidth={2} aria-hidden="true" />
-              ) : (
-                <BookmarkPlus size={17} strokeWidth={2} aria-hidden="true" />
-              )}
-            </IconButton>
-          ) : null}
 
           {onTogglePin ? (
             <IconButton
               type="button"
               size="small"
-              aria-label={pinned ? 'Unpin word card' : 'Pin word card'}
+              aria-label={pinned ? "Unpin word card" : "Pin word card"}
               aria-pressed={pinned}
-              title={pinned ? 'Unpin' : 'Pin'}
+              title={pinned ? "Unpin" : "Pin"}
               onClick={onTogglePin}
-              sx={{ ...iconButtonSx, color: pinned ? 'text.primary' : 'text.secondary' }}
+              sx={{
+                ...iconButtonSx,
+                color: pinned ? "text.primary" : "text.secondary",
+              }}
             >
               {pinned ? (
                 <PinOff size={17} strokeWidth={2} aria-hidden="true" />
@@ -201,7 +210,7 @@ export function WordCardFrame({
             aria-label="Close word card"
             title="Close (Esc)"
             onClick={onClose}
-            sx={{ ...iconButtonSx, mr: -0.75 }}
+            sx={iconButtonSx}
           >
             <X size={18} strokeWidth={2.2} aria-hidden="true" />
           </IconButton>
@@ -209,10 +218,10 @@ export function WordCardFrame({
 
         <Box
           sx={{
-            display: 'flex',
-            alignItems: 'center',
+            display: "flex",
+            alignItems: "center",
             gap: 1,
-            mt: 1.5,
+            mt: 1,
             pb: 1.25,
           }}
         >
@@ -223,11 +232,11 @@ export function WordCardFrame({
               component="h2"
               lang={lang}
               sx={{
-                fontSize: '1.75rem',
+                fontSize: "1.75rem",
                 fontWeight: 700,
                 lineHeight: 1.15,
-                letterSpacing: '-0.01em',
-                overflowWrap: 'anywhere',
+                letterSpacing: "-0.01em",
+                overflowWrap: "anywhere",
               }}
             >
               {word}
@@ -236,7 +245,12 @@ export function WordCardFrame({
               <Typography
                 variant="body2"
                 component="p"
-                sx={{ mt: 0.25, color: 'text.secondary', lineHeight: 1.4 }}
+                sx={{
+                  mt: 0.5,
+                  color: "text.primary",
+                  fontSize: 13,
+                  lineHeight: 1.5,
+                }}
               >
                 {meta}
               </Typography>
@@ -255,18 +269,21 @@ export function WordCardFrame({
 
       <Box
         data-scroll
+        tabIndex={0}
+        role="region"
+        aria-label="Word meaning and examples"
         sx={{
-          flex: '1 1 auto',
+          flex: "1 1 auto",
           minHeight: 0,
-          overflowY: 'auto',
-          overscrollBehavior: 'contain',
+          overflowY: "auto",
+          overscrollBehavior: "contain",
           px: 2,
-          pb: footer ? 1.5 : 2,
-          scrollbarWidth: 'thin',
-          scrollbarColor: 'rgba(160, 160, 160, 0.35) transparent',
-          '&::-webkit-scrollbar': { width: 8 },
-          '&::-webkit-scrollbar-thumb': {
-            bgcolor: 'rgba(160, 160, 160, 0.35)',
+          pb: hasFooter ? 1.5 : 2,
+          scrollbarWidth: "thin",
+          scrollbarColor: "rgba(160, 160, 160, 0.35) transparent",
+          "&::-webkit-scrollbar": { width: 8 },
+          "&::-webkit-scrollbar-thumb": {
+            bgcolor: "rgba(160, 160, 160, 0.35)",
             borderRadius: 8,
           },
         }}
@@ -274,8 +291,40 @@ export function WordCardFrame({
         {children}
       </Box>
 
-      {footer ? (
-        <Box sx={{ flexShrink: 0, px: 2, pb: 2, pt: 0.5 }}>{footer}</Box>
+      {hasFooter ? (
+        <Box
+          sx={{
+            flexShrink: 0,
+            px: 2,
+            py: 1.5,
+            borderTop: "1px solid",
+            borderColor: "divider",
+          }}
+        >
+          {onToggleSave ? (
+            <Button
+              type="button"
+              fullWidth
+              disableElevation
+              variant={saved ? "outlined" : "contained"}
+              aria-pressed={saved}
+              aria-label={saved ? "Remove saved word" : "Save word"}
+              title={
+                saved
+                  ? "Remove this word from saved vocabulary"
+                  : "Save to your vocabulary"
+              }
+              onClick={onToggleSave}
+              startIcon={
+                saved ? <BookmarkCheck size={18} /> : <BookmarkPlus size={18} />
+              }
+              sx={{ minHeight: 44, fontWeight: 700, mb: footer ? 1 : 0 }}
+            >
+              {saved ? "Saved · Undo" : "Save word"}
+            </Button>
+          ) : null}
+          {footer}
+        </Box>
       ) : null}
     </Card>
   );
@@ -293,16 +342,23 @@ function groupMeanings(meanings: Meaning[]): MeaningGroup[] {
   const indexByKey = new Map<string, number>();
 
   for (const meaning of meanings) {
-    const partOfSpeech = meaning.part_of_speech.trim() || 'unknown';
+    const partOfSpeech = meaning.part_of_speech.trim() || "unknown";
     const definition = meaning.definition.trim();
     if (!definition) continue;
 
-    const definitionLanguage = meaning.definition_language?.trim().toLowerCase();
-    const key = `${partOfSpeech.toLowerCase()}|${definitionLanguage ?? ''}`;
+    const definitionLanguage = meaning.definition_language
+      ?.trim()
+      .toLowerCase();
+    const key = `${partOfSpeech.toLowerCase()}|${definitionLanguage ?? ""}`;
     const existingIndex = indexByKey.get(key);
     if (existingIndex === undefined) {
       indexByKey.set(key, groups.length);
-      groups.push({ key, partOfSpeech, definitionLanguage, definitions: [definition] });
+      groups.push({
+        key,
+        partOfSpeech,
+        definitionLanguage,
+        definitions: [definition],
+      });
       continue;
     }
 
@@ -322,25 +378,35 @@ function groupMeanings(meanings: Meaning[]): MeaningGroup[] {
 
 function formatSource(source: string): string {
   const trimmed = source.trim();
-  if (!trimmed) return '';
+  if (!trimmed) return "";
   return trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
 }
 
 function escapeRegExp(value: string) {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 /** Bolds the looked-up form (e.g. "overweeg") inside the original sentence. */
-function HighlightedSentence({ sentence, term }: { sentence: string; term?: string }) {
+function HighlightedSentence({
+  sentence,
+  term,
+}: {
+  sentence: string;
+  term?: string;
+}) {
   const needle = term?.trim();
   if (!needle) return <>{sentence}</>;
 
-  const parts = sentence.split(new RegExp(`(${escapeRegExp(needle)})`, 'i'));
+  const parts = sentence.split(new RegExp(`(${escapeRegExp(needle)})`, "i"));
   return (
     <>
       {parts.map((part, index) =>
         part.toLowerCase() === needle.toLowerCase() ? (
-          <Box component="strong" key={index} sx={{ fontWeight: 700, color: 'text.primary' }}>
+          <Box
+            component="strong"
+            key={index}
+            sx={{ fontWeight: 700, color: "text.primary" }}
+          >
             {part}
           </Box>
         ) : (
@@ -352,18 +418,20 @@ function HighlightedSentence({ sentence, term }: { sentence: string; term?: stri
 }
 
 const sectionLabelSx = {
-  color: 'text.secondary',
-  lineHeight: 1.4,
+  color: "text.primary",
+  fontSize: 12,
+  fontWeight: 600,
+  lineHeight: 1.5,
 } as const;
 
 const sectionHeaderSx = {
-  display: 'flex',
-  alignItems: 'center',
-  justifyContent: 'space-between',
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "space-between",
   gap: 1,
 } as const;
 
-type Provenance = 'ai' | 'dictionary';
+type Provenance = "ai" | "dictionary";
 
 /**
  * Marks where a piece of content comes from. Dictionary entries use a neutral
@@ -371,97 +439,145 @@ type Provenance = 'ai' | 'dictionary';
  * two are distinguishable by colour, shape and wording.
  */
 function SourceTag({ kind, label }: { kind: Provenance; label?: string }) {
-  const isAi = kind === 'ai';
+  const isAi = kind === "ai";
   const Icon = isAi ? Sparkles : BookOpen;
   return (
     <Box
       component="span"
       title={
         isAi
-          ? 'Generated by AI. It may contain mistakes.'
-          : 'Taken from a dictionary source.'
+          ? "Generated by AI. It may contain mistakes."
+          : "Taken from a dictionary source."
       }
       sx={{
-        display: 'inline-flex',
-        alignItems: 'center',
+        display: "inline-flex",
+        alignItems: "center",
         gap: 0.5,
-        flexShrink: 0,
-        px: 0.875,
+        flexShrink: 1,
+        minWidth: 0,
+        px: 0,
         py: 0.25,
-        borderRadius: 999,
-        border: '1px solid',
-        fontSize: '0.75rem',
-        fontWeight: 600,
-        lineHeight: 1.4,
-        whiteSpace: 'nowrap',
+        borderRadius: "4px",
+        border: "none",
+        fontSize: "0.75rem",
+        fontWeight: 400,
+        lineHeight: 1.5,
+        overflowWrap: "anywhere",
         ...(isAi
           ? {
-              color: 'info.light',
+              color: "text.primary",
               borderColor: (theme) => alpha(theme.palette.info.main, 0.4),
-              bgcolor: (theme) => alpha(theme.palette.info.main, 0.12),
+              bgcolor: "transparent",
             }
           : {
-              color: 'text.secondary',
-              borderColor: 'divider',
-              bgcolor: 'transparent',
+              color: "text.secondary",
+              borderColor: "divider",
+              bgcolor: "transparent",
             }),
       }}
     >
       <Icon size={12} strokeWidth={2.2} aria-hidden="true" />
-      {label ?? (isAi ? 'AI-generated' : 'Dictionary')}
+      {label ?? (isAi ? "AI-generated" : "Dictionary")}
     </Box>
   );
 }
 
-type Example = LookupResult['examples'][number];
+type Example = LookupResult["examples"][number];
 
 /** Reads the source sentence and its translation regardless of the exact field names. */
-function readExample(example: Example): { sentence: string; translation: string; tense?: string } {
-  if (typeof example === 'string') return { sentence: example, translation: '' };
+function readExample(example: Example): {
+  sentence: string;
+  translation: string;
+  tense?: string;
+} {
+  if (typeof example === "string")
+    return { sentence: example, translation: "" };
   const record = example as unknown as Record<string, unknown>;
   const pick = (...keys: string[]) => {
     for (const key of keys) {
       const value = record[key];
-      if (typeof value === 'string' && value.trim()) return value.trim();
+      if (typeof value === "string" && value.trim()) return value.trim();
     }
-    return '';
+    return "";
   };
-  const tense = typeof record.tense === 'string' && record.tense.trim()
-    ? record.tense.trim()
-    : undefined;
+  const tense =
+    typeof record.tense === "string" && record.tense.trim()
+      ? record.tense.trim()
+      : undefined;
   return {
-    sentence: pick('sentence', 'source', 'text', 'example', 'original'),
-    translation: pick('translation', 'target', 'translated', 'meaning'),
+    sentence: pick("sentence", "source", "text", "example", "original"),
+    translation: pick("translation", "target", "translated", "meaning"),
     ...(tense ? { tense } : {}),
   };
 }
 
 function CopyButton({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
+  const [copyFailed, setCopyFailed] = useState(false);
+  const resetTimer = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (resetTimer.current !== null) window.clearTimeout(resetTimer.current);
+    },
+    [],
+  );
+
+
   const handleCopy = async () => {
     try {
       await navigator.clipboard.writeText(text);
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 1500);
+      setCopyFailed(false);
+      if (resetTimer.current !== null) window.clearTimeout(resetTimer.current);
+      resetTimer.current = window.setTimeout(() => setCopied(false), 1500);
     } catch {
       setCopied(false);
+      setCopyFailed(true);
     }
   };
   return (
-    <IconButton
-      type="button"
-      size="small"
-      aria-label={copied ? 'Copied' : 'Copy sentence'}
-      title={copied ? 'Copied' : 'Copy'}
-      onClick={handleCopy}
-      sx={iconButtonSx}
-    >
-      {copied ? (
-        <Check size={16} strokeWidth={2} aria-hidden="true" />
-      ) : (
-        <Copy size={16} strokeWidth={2} aria-hidden="true" />
-      )}
-    </IconButton>
+    <>
+      <IconButton
+        type="button"
+        size="small"
+        aria-label={
+          copied
+            ? "Copied"
+            : copyFailed
+              ? "Copy failed. Try again"
+              : "Copy sentence"
+        }
+        title={copied ? "Copied" : "Copy"}
+        onClick={handleCopy}
+        sx={iconButtonSx}
+      >
+        {copied ? (
+          <Check size={16} strokeWidth={2} aria-hidden="true" />
+        ) : (
+          <Copy size={16} strokeWidth={2} aria-hidden="true" />
+        )}
+      </IconButton>
+      <Box
+        component="span"
+        role="status"
+        sx={{
+          position: "absolute",
+          width: 1,
+          height: 1,
+          p: 0,
+          m: -1,
+          overflow: "hidden",
+          clipPath: "inset(50%)",
+          whiteSpace: "nowrap",
+        }}
+      >
+        {copied
+          ? "Sentence copied"
+          : copyFailed
+            ? "Could not copy. Try again or select the sentence to copy it."
+            : ""}
+      </Box>
+    </>
   );
 }
 
@@ -474,7 +590,9 @@ function ExampleSentences({
   word,
   language,
   rate = 1,
+  translationLanguage,
 }: {
+  translationLanguage?: string;
   examples: Example[];
   word: string;
   language: string;
@@ -483,7 +601,15 @@ function ExampleSentences({
   return (
     <Box
       component="ul"
-      sx={{ listStyle: 'none', m: 0, mt: 0.75, p: 0, display: 'flex', flexDirection: 'column', gap: 1.5 }}
+      sx={{
+        listStyle: "none",
+        m: 0,
+        mt: 0.75,
+        p: 0,
+        display: "flex",
+        flexDirection: "column",
+        gap: 1.5,
+      }}
     >
       {examples.map((example, index) => {
         const { sentence, translation, tense } = readExample(example);
@@ -496,10 +622,10 @@ function ExampleSentences({
                 component="p"
                 sx={{
                   mt: 0.25,
-                  color: 'text.secondary',
-                  fontSize: '0.75rem',
+                  color: "text.secondary",
+                  fontSize: "0.75rem",
                   lineHeight: 1.4,
-                  textTransform: 'capitalize',
+                  textTransform: "capitalize",
                 }}
               >
                 {tense}
@@ -509,19 +635,39 @@ function ExampleSentences({
               variant="body1"
               component="p"
               lang={language}
-              sx={{ lineHeight: 1.6, overflowWrap: 'anywhere' }}
+              sx={{ fontSize: 15, lineHeight: 1.6, overflowWrap: "anywhere" }}
             >
               <HighlightedSentence sentence={sentence} term={word} />
             </Typography>
-            <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.25, mt: 0.25 }}>
+            <Box
+              sx={{
+                display: "flex",
+                alignItems: "center",
+                gap: 0.25,
+                mt: 0.25,
+              }}
+            >
               <Typography
                 variant="body2"
                 component="p"
-                sx={{ flex: 1, minWidth: 0, color: 'text.secondary', lineHeight: 1.5, overflowWrap: 'anywhere' }}
+                lang={translationLanguage}
+                sx={{
+                  flex: 1,
+                  minWidth: 0,
+                  color: "text.primary",
+                  fontSize: 13,
+                  lineHeight: 1.6,
+                  overflowWrap: "anywhere",
+                }}
               >
                 {translation}
               </Typography>
-              <SpeakButton text={sentence} label="Listen to this example" lang={language} rate={rate} />
+              <SpeakButton
+                text={sentence}
+                label="Listen to this example"
+                lang={language}
+                rate={rate}
+              />
               <CopyButton text={sentence} />
             </Box>
           </Box>
@@ -538,17 +684,24 @@ function VerbForms({ forms }: { forms: readonly VerbForm[] }) {
       <Typography variant="caption" component="h3" sx={sectionLabelSx}>
         Verb forms
       </Typography>
-      <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.5, mt: 0.25 }}>
+      <Box sx={{ display: "flex", flexWrap: "wrap", gap: 0.5, mt: 0.25 }}>
         {forms.map(({ label, form }) => (
           <Typography
             key={label}
             variant="caption"
             component="span"
-            sx={{ fontSize: '0.75rem', lineHeight: 1.5, color: 'text.secondary' }}
+            sx={{
+              fontSize: "0.75rem",
+              lineHeight: 1.5,
+              color: "text.secondary",
+            }}
           >
-            <Box component="span" sx={{ color: 'text.primary', fontWeight: 600 }}>
+            <Box
+              component="span"
+              sx={{ color: "text.primary", fontWeight: 600 }}
+            >
               {label}:
-            </Box>{' '}
+            </Box>{" "}
             <Box component="span">{form}</Box>
           </Typography>
         ))}
@@ -559,14 +712,24 @@ function VerbForms({ forms }: { forms: readonly VerbForm[] }) {
 
 function DiagnosticsRow({ term, value }: { term: string; value: ReactNode }) {
   return (
-    <Box sx={{ display: 'flex', justifyContent: 'space-between', gap: 2 }}>
-      <Typography component="dt" variant="caption" color="text.secondary" sx={{ lineHeight: 1.5 }}>
+    <Box sx={{ display: "flex", justifyContent: "space-between", gap: 2 }}>
+      <Typography
+        component="dt"
+        variant="caption"
+        color="text.secondary"
+        sx={{ lineHeight: 1.5 }}
+      >
         {term}
       </Typography>
       <Typography
         component="dd"
         variant="caption"
-        sx={{ m: 0, lineHeight: 1.5, fontFamily: 'monospace', textAlign: 'right' }}
+        sx={{
+          m: 0,
+          lineHeight: 1.5,
+          fontFamily: "monospace",
+          textAlign: "right",
+        }}
       >
         {value}
       </Typography>
@@ -646,80 +809,99 @@ export function WordCard({
     };
   }, []);
 
-  // Fall back to local state so Save and Pin are always present, even when the
-  // parent does not control them yet.
-  const [localSaved, setLocalSaved] = useState(false);
   const [localPinned, setLocalPinned] = useState(false);
-  const isSaved = onToggleSave ? saved : localSaved;
-  const handleToggleSave = onToggleSave ?? (() => setLocalSaved((value) => !value));
+  const isSaved = saved;
   const isPinned = onTogglePin ? Boolean(pinned) : localPinned;
-  const handleTogglePin = onTogglePin ?? (() => setLocalPinned((value) => !value));
+  const handleTogglePin =
+    onTogglePin ?? (() => setLocalPinned((value) => !value));
+  const reduceMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
+
+  useEffect(() => {
+    setExploreOpen(false);
+    setDiagnosticsOpen(false);
+  }, [data.word, data.language, targetLang]);
 
   const groups = groupMeanings(data.meanings);
-  const senseSummary = data.sense_summary?.trim() ?? '';
+  const senseSummary = data.sense_summary?.trim() ?? "";
   const translationLabel = getTranslationLabel(targetLang);
   const sources = Array.from(
-    new Set(data.meanings.map((meaning) => formatSource(meaning.source)).filter(Boolean)),
-  ).join(' · ');
+    new Set(
+      data.meanings
+        .map((meaning) => formatSource(meaning.source))
+        .filter(Boolean),
+    ),
+  ).join(" · ");
 
-  const primaryPartOfSpeech = data.lexical?.partOfSpeech || groups[0]?.partOfSpeech;
-  const verbForms = normalizePartOfSpeech(primaryPartOfSpeech) === 'verb'
-    ? data.entry?.verb_forms ?? []
-    : [];
+  const primaryPartOfSpeech =
+    data.lexical?.partOfSpeech || groups[0]?.partOfSpeech;
+  const verbForms =
+    normalizePartOfSpeech(primaryPartOfSpeech) === "verb"
+      ? (data.entry?.verb_forms ?? [])
+      : [];
   const meta = [
     primaryPartOfSpeech?.toLowerCase(),
+    data.lexical?.lemma &&
+    data.lexical.lemma.normalize("NFC").toLocaleLowerCase() !==
+      data.word.normalize("NFC").toLocaleLowerCase()
+      ? `base form: ${data.lexical.lemma}`
+      : undefined,
     cefrLevel?.toUpperCase(),
-    pronunciation ? `/${pronunciation.replace(/^\/|\/$/g, '')}/` : undefined,
+    pronunciation ? `/${pronunciation.replace(/^\/|\/$/g, "")}/` : undefined,
   ]
     .filter(Boolean)
-    .join(' · ');
+    .join(" · ");
 
-  const contextGloss = data.lexical ? getLexicalGloss(data) : contextTranslation?.trim() || getLexicalGloss(data);
-  const dictionaryGloss = groups[0]?.definitions[0] ?? '';
+  const contextGloss = data.lexical
+    ? getLexicalGloss(data)
+    : contextTranslation?.trim() || getLexicalGloss(data);
+  const dictionaryGloss = groups[0]?.definitions[0] ?? "";
   const gloss = contextGloss || dictionaryGloss;
-  const glossProvenance: Provenance = data.lexical?.provenance === 'dictionary-grounded' ? 'dictionary' : 'ai';
-  const entryDefinition = data.entry?.definition?.trim() ?? '';
-  const explanationSource = data.lexical ? data.lexical.definition : senseSummary || entryDefinition;
-  const explanation = explanationSource && explanationSource !== gloss ? explanationSource : '';
+  const glossProvenance: Provenance =
+    !contextGloss || data.lexical?.provenance === "dictionary-grounded"
+      ? "dictionary"
+      : "ai";
+  const entryDefinition = data.entry?.definition?.trim() ?? "";
+  const explanationSource = data.lexical
+    ? data.lexical.definition
+    : senseSummary || entryDefinition;
+  const explanation =
+    explanationSource && explanationSource !== gloss ? explanationSource : "";
   const [firstExample, ...moreExamples] = data.examples;
+  const sameAsContext =
+    firstExample && context?.sentence
+      ? readExample(firstExample).sentence.trim() === context.sentence.trim()
+      : false;
   const hasMoreExamples = moreExamples.length > 0;
 
-  const footer = (
-    <Box sx={{ display: 'flex', gap: 1, justifyContent: 'flex-end' }}>
-      <Button
-        type="button"
-        variant="outlined"
-        onClick={() => setExploreOpen((open) => !open)}
-        aria-expanded={exploreOpen}
-        aria-controls={exploreId}
-        endIcon={
-          <ChevronDown
-            size={18}
-            strokeWidth={2}
-            aria-hidden="true"
-            style={{
-              transition: 'transform 180ms ease',
-              transform: exploreOpen ? 'rotate(180deg)' : 'none',
-            }}
-          />
-        }
-        sx={{
-          flex: '0 0 auto',
-          minWidth: 100,
-          height: 30,
-          px: 1.5,
-          borderRadius: 1,
-          textTransform: 'none',
-          fontSize: '0.75rem',
-          fontWeight: 500,
-          color: 'text.primary',
-          borderColor: 'divider',
-          '&:hover': { borderColor: 'text.secondary', bgcolor: 'action.hover' },
-        }}
-      >
-        Explore
-      </Button>
-    </Box>
+  const detailsToggle = (
+    <Button
+      type="button"
+      fullWidth
+      variant="text"
+      onClick={() => setExploreOpen((open) => !open)}
+      aria-expanded={exploreOpen}
+      aria-controls={exploreId}
+      endIcon={
+        <ChevronDown
+          size={18}
+          aria-hidden="true"
+          style={{
+            transition: reduceMotion ? "none" : "transform 180ms ease",
+            transform: exploreOpen ? "rotate(180deg)" : "none",
+          }}
+        />
+      }
+      sx={{
+        minHeight: 40,
+        mt: 1.5,
+        justifyContent: "space-between",
+        px: 0.5,
+        fontSize: 13,
+        color: "text.primary",
+      }}
+    >
+      Grammar & dictionary details
+    </Button>
   );
 
   return (
@@ -730,78 +912,71 @@ export function WordCard({
       meta={meta || undefined}
       onClose={onClose}
       saved={isSaved}
-      onToggleSave={handleToggleSave}
+      onToggleSave={onToggleSave}
       pinned={isPinned}
       onTogglePin={handleTogglePin}
       cardRef={cardRef}
       maxHeight={maxHeight}
-      footer={footer}
+      footer={
+        !onToggleSave ? (
+          <Typography variant="caption" component="p" sx={{ lineHeight: 1.5 }}>
+            {saved
+              ? "Saved to your vocabulary"
+              : "Saving is unavailable in this view."}
+          </Typography>
+        ) : undefined
+      }
       pronunciationRate={pronunciationRate}
       autoPlayPronunciation={autoPlayPronunciation && pronunciationReady}
     >
       <Box component="section" aria-label="Meaning in context">
-        <Box sx={sectionHeaderSx}>
-          <Typography variant="body2" component="p" sx={sectionLabelSx}>
-            {data.lexical ? 'Meaning' : 'Meaning in context · unverified history'}
-          </Typography>
-          {gloss ? (
-            <SourceTag
-              kind={glossProvenance}
-              label={glossProvenance === 'ai' ? 'AI translation' : sources || 'Dictionary'}
-            />
-          ) : null}
-        </Box>
-
         {gloss ? (
           <Typography
             variant="h6"
             component="p"
+            lang={targetLang}
             sx={{
-              mt: 0.75,
-              fontSize: '1.15rem',
+              mt: 0.25,
+              fontSize: "1.3rem",
               fontWeight: 700,
               lineHeight: 1.35,
-              overflowWrap: 'anywhere',
+              overflowWrap: "anywhere",
             }}
           >
             {gloss}
           </Typography>
         ) : null}
 
-        {explanation ? (
-          <Box sx={{ mt: 1.25 }}>
-            <Typography
-              variant="body1"
-              component="p"
-              sx={{ lineHeight: 1.6, overflowWrap: 'anywhere' }}
-            >
-              {explanation}
-            </Typography>
+        {gloss ? (
+          <Box sx={{ mt: 0.5 }}>
+            <SourceTag
+              kind={glossProvenance}
+              label={
+                glossProvenance === "ai"
+                  ? "AI translation"
+                  : sources || "Dictionary"
+              }
+            />
           </Box>
         ) : null}
 
-        <VerbForms forms={verbForms} />
-
         {!gloss && !explanation ? (
-          <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5, lineHeight: 1.5 }}>
-            No dictionary entry was found. Open Explore to see how the word is used.
+          <Typography
+            variant="body2"
+            color="text.secondary"
+            sx={{ mt: 0.5, lineHeight: 1.5 }}
+          >
+            No short meaning is available. Open the details below for more
+            information.
           </Typography>
         ) : null}
       </Box>
 
       {!data.lexical ? (
-        <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>Select this word on a page to refresh its meaning with context.</Typography>
+        <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
+          Select this word on a page to refresh its meaning with context.
+        </Typography>
       ) : null}
-      {data.lexical?.lemma && data.lexical.lemma.normalize('NFC').toLocaleLowerCase() !== data.word.normalize('NFC').toLocaleLowerCase() ? (
-        <Typography variant="body2" sx={{ mt: 1 }}>Lemma: {data.lexical.lemma}</Typography>
-      ) : null}
-      {data.senseNote?.trim() ? (
-        <Box component="section" aria-label="Usage in this sentence" sx={{ mt: 1.5 }}>
-          <Typography variant="body2" sx={sectionLabelSx}>Usage in this sentence</Typography>
-          <Typography variant="body2">{data.senseNote}</Typography>
-        </Box>
-      ) : null}
-
       {context?.sentence ? (
         <Box
           component="figure"
@@ -809,11 +984,15 @@ export function WordCard({
             m: 0,
             mt: 2,
             p: 1.75,
-            borderRadius: '10px',
-            bgcolor: 'background.default',
+            borderRadius: "10px",
+            bgcolor: "background.default",
           }}
         >
-          <Typography variant="body2" component="figcaption" sx={sectionLabelSx}>
+          <Typography
+            variant="body2"
+            component="figcaption"
+            sx={sectionLabelSx}
+          >
             Original context
           </Typography>
           <Typography
@@ -824,9 +1003,9 @@ export function WordCard({
               m: 0,
               mt: 0.75,
               lineHeight: 1.6,
-              fontSize: '1.05rem',
-              color: 'text.primary',
-              overflowWrap: 'anywhere',
+              fontSize: "1.05rem",
+              color: "text.primary",
+              overflowWrap: "anywhere",
             }}
           >
             <HighlightedSentence
@@ -834,11 +1013,26 @@ export function WordCard({
               term={context.selectedText ?? data.word}
             />
           </Typography>
+          <Box sx={{ display: "flex", justifyContent: "flex-end", mt: 0.5 }}>
+            <SpeakButton
+              text={context.sentence}
+              label="Listen to the original sentence"
+              lang={data.language}
+              rate={pronunciationRate}
+            />
+            <CopyButton text={context.sentence} />
+          </Box>
           {context.translation ? (
             <Typography
               variant="body2"
               component="p"
-              sx={{ mt: 0.75, color: 'text.secondary', lineHeight: 1.5 }}
+              lang={targetLang}
+              sx={{
+                mt: 0.75,
+                color: "text.primary",
+                fontSize: 13,
+                lineHeight: 1.6,
+              }}
             >
               {context.translation}
             </Typography>
@@ -846,174 +1040,283 @@ export function WordCard({
         </Box>
       ) : null}
 
-      {firstExample ? (
+      {firstExample && !sameAsContext ? (
         <Box component="section" aria-label="Example sentence" sx={{ mt: 2 }}>
           <Typography variant="body2" component="h3" sx={sectionLabelSx}>
             Example
           </Typography>
-          <ExampleSentences examples={[firstExample]} word={data.word} language={data.language} rate={pronunciationRate} />
+          <ExampleSentences
+            examples={[firstExample]}
+            word={data.word}
+            language={data.language}
+            translationLanguage={targetLang}
+            rate={pronunciationRate}
+          />
         </Box>
       ) : null}
 
-      {onMoreExamples && data.examples.length < 5 ? (
-        <Button
-          type="button"
-          variant="outlined"
-          size="small"
-          disabled={moreExamplesLoading}
-          onClick={onMoreExamples}
-          sx={{ mt: 1.5, alignSelf: 'flex-start', textTransform: 'none' }}
+      {detailsToggle}
+      <Box id={exploreId}>
+        <Collapse
+          in={exploreOpen}
+          timeout={reduceMotion ? 0 : 200}
+          unmountOnExit
         >
-          {moreExamplesLoading ? 'Generating examples…' : 'More examples'}
-        </Button>
-      ) : null}
-
-      <Collapse in={exploreOpen} timeout={200} unmountOnExit>
-        <Box id={exploreId} sx={{ mt: 2, display: 'flex', flexDirection: 'column', gap: 2 }}>
-          {groups.length > 0 ? (
-            <Box component="section" aria-label="Dictionary meanings">
-              <Box sx={{ ...sectionHeaderSx, mb: 0.75 }}>
-                <Typography variant="subtitle2" component="h3" sx={{ lineHeight: 1.4 }}>
-                  Dictionary definitions
-                </Typography>
-                <SourceTag kind="dictionary" label={sources || 'Dictionary'} />
-              </Box>
-
-              <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
-                {groups.map((group) => (
-                  <Box key={group.key}>
-                    <Typography
-                      variant="caption"
-                      component="p"
-                      sx={{
-                        mb: 0.35,
-                        color: 'text.secondary',
-                        lineHeight: 1.4,
-                        textTransform: 'lowercase',
-                      }}
-                    >
-                      {group.partOfSpeech}
-                      {group.definitionLanguage ? ` · ${group.definitionLanguage === 'en' ? 'English definition' : `${group.definitionLanguage.toUpperCase()} definition`}` : ''}
-                    </Typography>
-                    <Box
-                      component="ol"
-                      sx={{
-                        m: 0,
-                        pl: 2.25,
-                        display: 'flex',
-                        flexDirection: 'column',
-                        gap: 0.5,
-                        '& li::marker': { color: 'text.secondary' },
-                      }}
-                    >
-                      {group.definitions.map((definition, index) => (
-                        <Typography
-                          component="li"
-                          variant="body2"
-                          key={`${group.key}-${index}`}
-                          sx={{ lineHeight: 1.55, overflowWrap: 'anywhere' }}
-                        >
-                          {definition}
-                        </Typography>
-                      ))}
-                    </Box>
-                  </Box>
-                ))}
-              </Box>
-            </Box>
-          ) : null}
-
-          {hasMoreExamples ? (
-            <Box component="section" aria-label="More examples">
-              <Typography variant="subtitle2" component="h3" sx={{ lineHeight: 1.4 }}>
-                More examples
+          <Box sx={{ mt: 1, display: "flex", flexDirection: "column", gap: 2 }}>
+            {data.senseNote?.trim() || explanation || verbForms.length > 0 ? (
+              <Box component="section" aria-label="Grammar and usage">
                 <Typography
-                  component="span"
-                  variant="caption"
-                  color="text.secondary"
-                  sx={{ ml: 0.75, fontWeight: 400 }}
+                  component="h3"
+                  variant="subtitle2"
+                  sx={{ mb: 0.75 }}
                 >
-                  {translationLabel}
+                  Grammar & usage
                 </Typography>
-              </Typography>
-              <ExampleSentences examples={moreExamples} word={data.word} language={data.language} rate={pronunciationRate} />
-            </Box>
-          ) : null}
+                {data.senseNote?.trim() ? (
+                  <Typography variant="body2" sx={{ lineHeight: 1.6 }}>
+                    {data.senseNote}
+                  </Typography>
+                ) : null}
+                {explanation ? (
+                  <Typography
+                    variant="body2"
+                    sx={{
+                      mt: data.senseNote?.trim() ? 1 : 0,
+                      lineHeight: 1.6,
+                      overflowWrap: "anywhere",
+                    }}
+                  >
+                    {explanation}
+                  </Typography>
+                ) : null}
+                <VerbForms forms={verbForms} />
+              </Box>
+            ) : null}
 
-          {groups.length === 0 && !hasMoreExamples ? (
-            <Typography variant="body2" color="text.secondary" sx={{ lineHeight: 1.5 }}>
-              Nothing more to explore for this word yet.
-            </Typography>
-          ) : null}
+            {groups.length > 0 ? (
+              <Box component="section" aria-label="Dictionary meanings">
+                <Box sx={{ ...sectionHeaderSx, mb: 0.75 }}>
+                  <Typography
+                    variant="subtitle2"
+                    component="h3"
+                    sx={{ lineHeight: 1.4 }}
+                  >
+                    Dictionary definitions
+                  </Typography>
+                  <SourceTag
+                    kind="dictionary"
+                    label={sources || "Dictionary"}
+                  />
+                </Box>
 
-          <Typography variant="caption" component="p" color="text.secondary" sx={{ lineHeight: 1.5 }}>
-            Examples and explanations are AI-generated and may contain mistakes. Dictionary definitions are quoted from their source.
-          </Typography>
+                <Box sx={{ display: "flex", flexDirection: "column", gap: 1 }}>
+                  {groups.map((group) => (
+                    <Box key={group.key}>
+                      <Typography
+                        variant="caption"
+                        component="p"
+                        sx={{
+                          mb: 0.35,
+                          color: "text.secondary",
+                          lineHeight: 1.4,
+                          textTransform: "lowercase",
+                        }}
+                      >
+                        {group.partOfSpeech}
+                        {group.definitionLanguage
+                          ? ` · ${group.definitionLanguage === "en" ? "English definition" : `${group.definitionLanguage.toUpperCase()} definition`}`
+                          : ""}
+                      </Typography>
+                      <Box
+                        component="ol"
+                        sx={{
+                          m: 0,
+                          pl: 2.25,
+                          display: "flex",
+                          flexDirection: "column",
+                          gap: 0.5,
+                          "& li::marker": { color: "text.secondary" },
+                        }}
+                      >
+                        {group.definitions.map((definition, index) => (
+                          <Typography
+                            component="li"
+                            variant="body2"
+                            key={`${group.key}-${index}`}
+                            sx={{ lineHeight: 1.55, overflowWrap: "anywhere" }}
+                          >
+                            {definition}
+                          </Typography>
+                        ))}
+                      </Box>
+                    </Box>
+                  ))}
+                </Box>
+              </Box>
+            ) : null}
 
-          <Box
-            component="section"
-            aria-label="Technical diagnostics"
-            sx={{ borderTop: '1px solid', borderColor: 'divider', pt: 1 }}
-          >
-            <Button
-              type="button"
-              size="small"
-              onClick={() => setDiagnosticsOpen((open) => !open)}
-              aria-expanded={diagnosticsOpen}
-              aria-controls={diagnosticsId}
-              startIcon={<Wrench size={14} strokeWidth={2} aria-hidden="true" />}
-              endIcon={
-                <ChevronDown
-                  size={14}
-                  strokeWidth={2}
-                  aria-hidden="true"
-                  style={{
-                    transition: 'transform 180ms ease',
-                    transform: diagnosticsOpen ? 'rotate(180deg)' : 'none',
-                  }}
+            {hasMoreExamples ? (
+              <Box component="section" aria-label="More examples">
+                <Typography
+                  variant="subtitle2"
+                  component="h3"
+                  sx={{ lineHeight: 1.4 }}
+                >
+                  More examples
+                  <Typography
+                    component="span"
+                    variant="caption"
+                    color="text.secondary"
+                    sx={{ ml: 0.75, fontWeight: 400 }}
+                  >
+                    {translationLabel}
+                  </Typography>
+                </Typography>
+                <ExampleSentences
+                  examples={moreExamples}
+                  word={data.word}
+                  language={data.language}
+                  translationLanguage={targetLang}
+                  rate={pronunciationRate}
                 />
-              }
-              sx={{
-                px: 0.75,
-                ml: -0.75,
-                textTransform: 'none',
-                fontSize: '0.8rem',
-                fontWeight: 500,
-                color: 'text.secondary',
-                '&:hover': { color: 'text.primary', bgcolor: 'action.hover' },
-              }}
+              </Box>
+            ) : null}
+
+            {onMoreExamples && data.examples.length < 5 ? (
+              <Button
+                type="button"
+                variant="outlined"
+                size="small"
+                disabled={moreExamplesLoading}
+                onClick={() => {
+                  setExploreOpen(true);
+                  onMoreExamples();
+                }}
+                sx={{ mt: 1.5, alignSelf: "flex-start", textTransform: "none" }}
+              >
+                {moreExamplesLoading ? "Generating examples…" : "More examples"}
+              </Button>
+            ) : null}
+
+            {groups.length === 0 &&
+            !hasMoreExamples &&
+            !explanation &&
+            !data.senseNote?.trim() &&
+            verbForms.length === 0 ? (
+              <Typography
+                variant="body2"
+                color="text.secondary"
+                sx={{ lineHeight: 1.5 }}
+              >
+                Nothing more to explore for this word yet.
+              </Typography>
+            ) : null}
+
+            <Typography
+              variant="caption"
+              component="p"
+              color="text.secondary"
+              sx={{ lineHeight: 1.5 }}
             >
-              Technical diagnostics
-            </Button>
-            <Collapse in={diagnosticsOpen} timeout={160} unmountOnExit>
-              <Box
-                id={diagnosticsId}
-                component="dl"
+              Examples and explanations are AI-generated and may contain
+              mistakes. Dictionary definitions are quoted from their source.
+            </Typography>
+
+            <Box
+              component="section"
+              aria-label="Technical diagnostics"
+              sx={{ borderTop: "1px solid", borderColor: "divider", pt: 1 }}
+            >
+              <Button
+                type="button"
+                size="small"
+                onClick={() => setDiagnosticsOpen((open) => !open)}
+                aria-expanded={diagnosticsOpen}
+                aria-controls={diagnosticsId}
+                startIcon={
+                  <Wrench size={14} strokeWidth={2} aria-hidden="true" />
+                }
+                endIcon={
+                  <ChevronDown
+                    size={14}
+                    strokeWidth={2}
+                    aria-hidden="true"
+                    style={{
+                      transition: reduceMotion
+                        ? "none"
+                        : "transform 180ms ease",
+                      transform: diagnosticsOpen ? "rotate(180deg)" : "none",
+                    }}
+                  />
+                }
                 sx={{
-                  m: 0,
-                  mt: 0.75,
-                  p: 1.25,
-                  borderRadius: '8px',
-                  bgcolor: 'background.default',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 0.5,
+                  px: 0.75,
+                  ml: -0.75,
+                  textTransform: "none",
+                  fontSize: "0.8rem",
+                  fontWeight: 500,
+                  color: "text.secondary",
+                  "&:hover": { color: "text.primary", bgcolor: "action.hover" },
                 }}
               >
-                <DiagnosticsRow term="Lookup cache" value={cached ? 'hit (cached)' : 'miss (fresh)'} />
-                <DiagnosticsRow term="Dictionary sources" value={sources || 'none'} />
-                <DiagnosticsRow term="Dictionary senses" value={data.meanings.length} />
-                <DiagnosticsRow
-                  term="Meaning provenance"
-                  value={gloss ? (glossProvenance === 'ai' ? 'AI' : 'dictionary') : 'none'}
-                />
-                <DiagnosticsRow term="AI examples" value={data.examples.length} />
-                <DiagnosticsRow term="Languages" value={`${data.language} → ${targetLang}`} />
+                Technical diagnostics
+              </Button>
+              <Box id={diagnosticsId}>
+                <Collapse
+                  in={diagnosticsOpen}
+                  timeout={reduceMotion ? 0 : 160}
+                  unmountOnExit
+                >
+                  <Box
+                    component="dl"
+                    sx={{
+                      m: 0,
+                      mt: 0.75,
+                      p: 1.25,
+                      borderRadius: "8px",
+                      bgcolor: "background.default",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 0.5,
+                    }}
+                  >
+                    <DiagnosticsRow
+                      term="Lookup cache"
+                      value={cached ? "hit (cached)" : "miss (fresh)"}
+                    />
+                    <DiagnosticsRow
+                      term="Dictionary sources"
+                      value={sources || "none"}
+                    />
+                    <DiagnosticsRow
+                      term="Dictionary senses"
+                      value={data.meanings.length}
+                    />
+                    <DiagnosticsRow
+                      term="Meaning provenance"
+                      value={
+                        gloss
+                          ? glossProvenance === "ai"
+                            ? "AI"
+                            : "dictionary"
+                          : "none"
+                      }
+                    />
+                    <DiagnosticsRow
+                      term="AI examples"
+                      value={data.examples.length}
+                    />
+                    <DiagnosticsRow
+                      term="Languages"
+                      value={`${data.language} → ${targetLang}`}
+                    />
+                  </Box>
+                </Collapse>
               </Box>
-            </Collapse>
+            </Box>
           </Box>
-        </Box>
-      </Collapse>
+        </Collapse>
+      </Box>
     </WordCardFrame>
   );
 }

@@ -203,10 +203,6 @@ export interface HistoryEntry {
   senseId?: string;
 }
 
-export type OpenHistoryDrawerResponse =
-  | { ok: true }
-  | { ok: false; error: LookupErrorPayload; fallback?: boolean };
-
 export interface VocabStatusMessage {
   type: 'VOCAB_STATUS';
   identityKey: string;

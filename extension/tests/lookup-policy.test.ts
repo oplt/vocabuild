@@ -82,6 +82,30 @@ describe('providerLookupInput', () => {
     expect(result.context).toBe('Some context.');
   });
 
+  it('bounds long context to a complete relevant sentence', () => {
+    const relevant = 'This is not a river bank.';
+    const payload = makePayload({
+      word: 'bank',
+      sentence: `${'Filler. '.repeat(400)}${relevant} More detail.`,
+      context: '',
+    });
+    const result = providerLookupInput(payload, { sendContext: true });
+
+    expect(result.sentence).toBe(relevant);
+    expect(result.sentence.length).toBeLessThanOrEqual(2000);
+  });
+
+  it('omits an overlong sentence instead of cutting off its negation', () => {
+    const payload = makePayload({
+      word: 'bank',
+      sentence: `not ${'x'.repeat(2100)} bank`,
+      context: '',
+    });
+    const result = providerLookupInput(payload, { sendContext: true });
+
+    expect(result.sentence).toBe('');
+  });
+
   it('preserves sourceLanguageHint when present', () => {
     const payload = makePayload({ sourceLanguageHint: 'nl' });
     const result = providerLookupInput(payload, { sendContext: false });

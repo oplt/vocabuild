@@ -3,6 +3,7 @@ import { useAppTheme } from '@/components/AppThemeProvider'
 import { Button } from '@/components/ui/button'
 import { BackupControls } from '@/components/BackupControls'
 import { extensionStorage } from '@/lib/extension-storage'
+import type { AIMetricsSnapshot, AITask } from '@/lib/ai-metrics'
 import { TARGET_LANG_OPTIONS, isTargetLang } from '@/lib/settings'
 import {
   normalizeExcludedDomains,
@@ -15,6 +16,17 @@ import { PageHeader, Panel } from '../primitives'
 
 const fieldClass =
   'h-9 w-full rounded-md border bg-input/20 px-3 text-sm focus-visible:outline-2 focus-visible:outline-ring'
+
+const taskLabels: Array<[AITask, string]> = [
+  ['lookup', 'Lookup'], ['lookup_examples', 'More examples'], ['story', 'Story'],
+  ['story_revision', 'Story revision'], ['story_exercises', 'Story questions'],
+  ['feedback', 'Writing feedback'], ['connection', 'Connection test'],
+  ['roleplay', 'Roleplay'],
+]
+
+function percent(part: number, total: number): string {
+  return total > 0 ? `${Math.round((part / total) * 100)}%` : '—'
+}
 
 const settingsTabs = [
   { id: 'learning', label: 'Learning' },
@@ -98,6 +110,8 @@ export function SettingsPage({
   const [status, setStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle')
   const [connectionStatus, setConnectionStatus] = useState<'idle' | 'testing' | 'success' | 'error'>('idle')
   const [connectionMessage, setConnectionMessage] = useState('')
+  const [diagnostics, setDiagnostics] = useState<AIMetricsSnapshot | null>(null)
+  const [diagnosticsStatus, setDiagnosticsStatus] = useState<'idle' | 'loading' | 'error'>('idle')
   const [resetOpen, setResetOpen] = useState(false)
   const [resetState, setResetState] = useState<'idle' | 'running' | 'done' | 'error'>('idle')
   const [activeTab, setActiveTab] = useState<SettingsTabId>('learning')
@@ -184,6 +198,20 @@ export function SettingsPage({
     } catch {
       setConnectionStatus('error')
       setConnectionMessage('Could not test the provider connection. Please try again.')
+    }
+  }
+
+  const loadDiagnostics = async () => {
+    setDiagnosticsStatus('loading')
+    try {
+      const response = await chrome.runtime.sendMessage({ type: 'GET_AI_METRICS' }) as
+        | { ok: true; metrics: AIMetricsSnapshot }
+        | { ok: false; error: string }
+      if (!response?.ok) throw new Error('Diagnostics unavailable')
+      setDiagnostics(response.metrics)
+      setDiagnosticsStatus('idle')
+    } catch {
+      setDiagnosticsStatus('error')
     }
   }
 
@@ -408,6 +436,46 @@ export function SettingsPage({
           <p className="mt-2 text-xs text-muted-foreground">
             This saves your settings and sends a short test prompt to the selected model. It does not verify vocabulary quality.
           </p>
+          <div className="mt-6 border-t pt-4">
+            <h2 className="text-sm font-semibold">Local AI diagnostics</h2>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Aggregate counts since extension worker start; latency percentiles use the latest 200 samples. No prompts, page text, or credentials are shown.
+            </p>
+            <div className="mt-3">
+              <Toggle
+                id="analytics"
+                label="Enable local AI diagnostics"
+                description="Allow aggregate local AI diagnostics to be read by the extension. No page text, words, or API keys; no remote telemetry."
+                checked={draft.analytics}
+                onChange={(v) => set('analytics', v)}
+              />
+            </div>
+            {storedSettings.analytics ? (
+              <>
+                <Button className="mt-3" variant="outline" disabled={diagnosticsStatus === 'loading'} onClick={() => void loadDiagnostics()}>
+                  {diagnosticsStatus === 'loading' ? 'Loading…' : diagnostics ? 'Refresh diagnostics' : 'Load diagnostics'}
+                </Button>
+                {diagnosticsStatus === 'error' && <p role="alert" className="mt-2 text-sm text-destructive">Could not load diagnostics.</p>}
+                {diagnostics && (
+                  <div className="mt-4 space-y-3 text-sm">
+                    <p>Provider calls: {diagnostics.providerRequestCount} · Reported input: {diagnostics.promptTokens} tokens · Reported output: {diagnostics.completionTokens} tokens · Cached input: {diagnostics.cachedTokens} ({percent(diagnostics.cachedTokens, diagnostics.promptTokens)})</p>
+                    <p>Lookup cache access hits: {percent(diagnostics.cacheHits, diagnostics.cacheHits + diagnostics.cacheMisses)} · Retries: {diagnostics.retries} · Schema failures: {diagnostics.schemaFailures} · Median / p95 latency: {Math.round(diagnostics.totalLatency.medianMs)} / {Math.round(diagnostics.totalLatency.p95Ms)} ms</p>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs">
+                        <caption className="mb-2 text-left font-medium">Provider usage by task</caption>
+                        <thead><tr className="border-b"><th scope="col" className="py-2 pr-3">Task</th><th scope="col" className="pr-3">Calls</th><th scope="col" className="pr-3">Token reports</th><th scope="col" className="pr-3">Input</th><th scope="col" className="pr-3">Output</th><th scope="col" className="pr-3">Cached</th><th scope="col" className="pr-3">Succeeded / failed</th><th scope="col">Median / p95</th></tr></thead>
+                        <tbody>{taskLabels.map(([task, label]) => {
+                          const usage = diagnostics.tasks[task]
+                          return <tr key={task} className="border-b last:border-0"><th scope="row" className="py-2 pr-3 font-medium">{label}</th><td className="pr-3">{usage.providerRequests}</td><td className="pr-3">{usage.usageReports}</td><td className="pr-3">{usage.promptTokens}</td><td className="pr-3">{usage.completionTokens}</td><td className="pr-3">{usage.cachedTokens}</td><td className="pr-3">{usage.completed} / {usage.failed}</td><td>{Math.round(usage.latency.medianMs)} / {Math.round(usage.latency.p95Ms)} ms</td></tr>
+                        })}</tbody>
+                      </table>
+                    </div>
+                    <p>AI stories generated: {diagnostics.story.generated} · Target words covered: {diagnostics.story.coveredWords}/{diagnostics.story.targetWords} · Story questions validated / failed: {diagnostics.story.exerciseValidations}/{diagnostics.story.exerciseValidationFailures} · Question submissions: {diagnostics.story.exerciseSubmissions} · Regenerations: {diagnostics.story.regenerations}</p>
+                  </div>
+                )}
+              </>
+            ) : <p className="mt-2 text-xs text-muted-foreground">Enable diagnostics above and save settings to view counters.</p>}
+          </div>
         </Panel>
 
         <Panel
@@ -522,13 +590,6 @@ export function SettingsPage({
               onChange={(v) => set('autoCapture', v)}
               disabled
             />
-            <Toggle
-              id="analytics"
-              label="Local AI diagnostics"
-              description="Allow aggregate local AI diagnostics to be read by the extension. No page text, words, or API keys; no remote telemetry."
-              checked={draft.analytics}
-              onChange={(v) => set('analytics', v)}
-            />
           </div>
         </Panel>
 
@@ -582,7 +643,7 @@ export function SettingsPage({
             <p className="font-medium text-foreground">Clear vocabulary</p>
             <p>Removes the saved words only. Review history and progress stay.</p>
             <p className="mt-2 font-medium text-foreground">Reset all learning data</p>
-            <p>Also removes review history, daily statistics, recent review logs and exercise attempts.</p>
+            <p>Also removes review history, daily statistics, recent review logs, exercise attempts, Saved Reads, and practice pilot counts.</p>
           </div>
         </Panel>
 

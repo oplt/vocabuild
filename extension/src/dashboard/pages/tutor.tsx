@@ -1,163 +1,104 @@
-import { useMemo, useState } from 'react'
-import { Send } from 'lucide-react'
-import { Button } from '@/components/ui/button'
-import { cn } from '@/lib/utils'
-import { findTermMatch } from '@/lib/exercises'
-import type { Word } from '@/lib/vocab-data'
-import { PageHeader } from '../primitives'
+import { useMemo, useState } from 'react';
+import { Send } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { useExtensionStorage } from '@/hooks/use-extension-storage';
+import { findTermMatch } from '@/lib/exercises';
+import { createPracticeSession, MAX_PRACTICE_MESSAGE, PRACTICE_TURNS,
+  submitPracticeTurn, type PracticeScenario, type PracticeSession } from '@/lib/practice-session';
+import { PRACTICE_STATS_KEY, type PracticePilotStats } from '@/lib/practice-pilot';
+import type { Word } from '@/lib/vocab-data';
+import { PageHeader, Panel } from '../primitives';
 
-type Message = { role: 'tutor' | 'user'; text: string }
+export function TutorPage({ words, language = 'nl' }: { words: Word[]; language?: string }) {
+  const targets = useMemo(() => words
+    .filter((word) => word.language?.toLowerCase().split('-')[0] === language.toLowerCase().split('-')[0])
+    .filter((word) => word.status !== 'mastered')
+    .sort((a, b) => a.strength - b.strength).slice(0, 3), [words, language]);
+  const [storedStats, setStats] = useExtensionStorage<PracticePilotStats>(PRACTICE_STATS_KEY, { localCompleted: 0, roleplayCompleted: 0 });
+  const stats = storedStats && Number.isFinite(storedStats.localCompleted) && Number.isFinite(storedStats.roleplayCompleted)
+    ? storedStats : { localCompleted: 0, roleplayCompleted: 0 };
+  const [mode, setMode] = useState<'local' | 'roleplay'>('local');
+  const [sentences, setSentences] = useState<string[]>(['', '', '']);
+  const [localDone, setLocalDone] = useState(false);
+  const [scenario, setScenario] = useState<PracticeScenario>('interview');
+  const [session, setSession] = useState<PracticeSession | null>(null);
+  const [messages, setMessages] = useState<Array<{ role: 'learner' | 'tutor'; text: string }>>([]);
+  const [input, setInput] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const localHits = targets.map((word, index) => findTermMatch(sentences[index] ?? '', word.term) !== null);
 
-interface TutorPageProps {
-  words: Word[]
-  language?: string
-}
+  const finishLocal = async () => {
+    if (localDone || !localHits.every(Boolean)) return;
+    setLocalDone(true);
+    try { await setStats((prev) => ({ ...prev, localCompleted: (prev.localCompleted || 0) + 1 })); }
+    catch { setError('Practice completed, but its local count could not be saved.'); }
+  };
 
-export function TutorPage({ words, language }: TutorPageProps) {
-  const filteredWords = useMemo(
-    () =>
-      language
-        ? words.filter((w) => (w.language ?? '').toLowerCase() === language.toLowerCase())
-        : words,
-    [words, language],
-  )
+  const startRoleplay = () => {
+    try {
+      const next = createPracticeSession(targets, language, scenario);
+      setSession(next); setMessages([]); setInput(''); setError(''); setMode('roleplay');
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not start roleplay.'); }
+  };
 
-  const [targets, setTargets] = useState(() =>
-    [...filteredWords]
-      .filter((w) => w.status !== 'mastered')
-      .sort((a, b) => a.strength - b.strength)
-      .slice(0, 5),
-  )
-  const [messages, setMessages] = useState<Message[]>(() => [
-    {
-      role: 'tutor',
-      text:
-        targets.length > 0
-          ? `Hoi! Vandaag oefenen we met: ${targets.map((t) => t.term).join(', ')}. Vertel me: wat heb je dit weekend gedaan, ondanks het weer?`
-          : 'All your saved words are mastered! Add or mark words as learning to practise them here.',
-    },
-  ])
-  const [input, setInput] = useState('')
+  const send = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!session || busy) return;
+    setBusy(true); setError('');
+    try {
+      const result = await submitPracticeTurn(session, input, words);
+      setSession(result.session);
+      setMessages((current) => [...current, { role: 'learner', text: input.trim() }, { role: 'tutor', text: result.reply }]);
+      setInput('');
+      if (result.session.turnsUsed === PRACTICE_TURNS) {
+        void setStats((prev) => ({ ...prev, roleplayCompleted: (prev.roleplayCompleted || 0) + 1 }))
+          .catch(() => setError('Roleplay completed, but its local count could not be saved.'));
+      }
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not send this turn.'); }
+    finally { setBusy(false); }
+  };
 
-  const used = new Set(
-    messages
-      .filter((m) => m.role === 'user')
-      .flatMap((m) =>
-        targets
-          .filter((t) => findTermMatch(m.text, t.term) !== null)
-          .map((t) => t.id),
-      ),
-  )
-
-  const resetSession = () => {
-    setTargets(
-      [...filteredWords]
-        .filter((w) => w.status !== 'mastered')
-        .sort((a, b) => a.strength - b.strength)
-        .slice(0, 5),
-    )
-    setMessages([
-      {
-        role: 'tutor',
-        text:
-          targets.length > 0
-            ? `Nieuwe sessie! Oefen met: ${targets.map((t) => t.term).join(', ')}.`
-            : 'All your saved words are mastered! Add or mark words as learning to practise them here.',
-      },
-    ])
-    setInput('')
-  }
-
-  const send = (e: React.FormEvent) => {
-    e.preventDefault()
-    const text = input.trim()
-    if (!text) return
-    if (targets.length === 0) {
-      setMessages((m) => [
-        ...m,
-        { role: 'user', text },
-        { role: 'tutor', text: 'Goed bezig! Add new words in Vocabulary to practise them here.' },
-      ])
-      setInput('')
-      return
-    }
-    const hits = targets.filter((t) => findTermMatch(text, t.term) !== null)
-    const remaining = targets.filter((t) => !used.has(t.id) && !hits.includes(t))
-    const nextTarget = remaining[0] ?? targets[0]
-    const reply = hits.length
-      ? `Target word found: ${hits.map((h) => `“${h.term}”`).join(', ')}! ${
-          remaining[0]
-            ? `Try using “${remaining[0].term}” (${remaining[0].translation}) in a sentence.`
-            : 'You have used all the words — excellent!'
-        }`
-      : nextTarget
-        ? `Thanks! Can you rewrite that with “${nextTarget.term}”? It means “${nextTarget.translation}”.`
-        : 'Thanks!'
-    setMessages((m) => [...m, { role: 'user', text }, { role: 'tutor', text: reply }])
-    setInput('')
-  }
-
-  return (
-    <div>
-      <PageHeader
-        title="Vocabulary practice"
-        description="Conversation practice built from your weakest words. Use each target word once to complete the session. Local word-use matching only — no semantic grading."
-      />
-
-      <div className="grid gap-4 lg:grid-cols-[1fr_16rem]">
-        <div className="flex h-[calc(100dvh-14rem)] min-h-96 flex-col rounded-lg border bg-card">
-          <ol className="flex flex-1 flex-col gap-3 overflow-y-auto p-4" aria-live="polite">
-            {messages.map((m, i) => (
-              <li
-                key={i}
-                className={cn(
-                  'max-w-[85%] rounded-lg px-3.5 py-2.5 text-sm leading-relaxed',
-                  m.role === 'tutor' ? 'self-start bg-secondary' : 'self-end bg-primary text-primary-foreground',
-                )}
-              >
-                <span className="sr-only">{m.role === 'tutor' ? 'Tutor: ' : 'You: '}</span>
-                {m.text}
-              </li>
-            ))}
-          </ol>
-          <form onSubmit={send} className="flex gap-2 border-t p-3">
-            <label htmlFor="tutor-input" className="sr-only">Message the tutor</label>
-            <input
-              id="tutor-input"
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              placeholder="Schrijf in het Nederlands…"
-              className="h-9 flex-1 rounded-md border bg-input/20 px-3 text-sm focus-visible:outline-2 focus-visible:outline-ring"
-            />
-            <Button type="submit" size="icon" aria-label="Send message" disabled={!input.trim()}>
-              <Send className="size-4" />
-            </Button>
-          </form>
-        </div>
-
-        <aside className="h-fit rounded-lg border bg-card p-4">
-          <h2 className="mb-1 text-sm font-semibold">Target words</h2>
-          <p className="mb-3 text-xs text-muted-foreground">{used.size} of {targets.length} used</p>
-          <button
-            type="button"
-            onClick={resetSession}
-            className="mb-3 w-full text-xs text-muted-foreground underline underline-offset-4 hover:text-primary"
-          >
-            New session
-          </button>
-          <ul className="flex flex-col gap-2">
-            {targets.map((t) => (
-              <li key={t.id} className={cn('flex items-center justify-between rounded-md px-3 py-2 text-sm', used.has(t.id) ? 'bg-mastered/15' : 'bg-secondary')}>
-                <span>
-                  <span className="font-medium">{t.term}</span>
-                  <span className="block text-xs text-muted-foreground">{t.translation}</span>
-                </span>
-                {used.has(t.id) && <span className="text-xs text-mastered">Target word found</span>}
-              </li>
-            ))}
-          </ul>
-        </aside>
-      </div>
+  return <div className="space-y-4">
+    <PageHeader title="Vocabulary practice" description="Try three short sentences locally, or start a three-turn AI scenario with your saved words." />
+    <div className="flex gap-2" role="group" aria-label="Practice mode">
+      <Button variant={mode === 'local' ? 'default' : 'outline'} onClick={() => setMode('local')}>Use 3 words locally</Button>
+      <Button variant={mode === 'roleplay' ? 'default' : 'outline'} onClick={() => setMode('roleplay')}>AI roleplay</Button>
     </div>
-  )
+    {targets.length < 3 ? <Panel title="Add more words"><p className="text-sm">Save at least three learning words in this language to practice.</p></Panel> : mode === 'local' ?
+      <Panel title="Use each word in a sentence">
+        <p className="mb-3 text-xs text-muted-foreground">Local exact word matching only; this does not grade meaning or grammar.</p>
+        <div className="space-y-3">{targets.map((word, index) => <label key={word.id} className="block text-sm">
+          <span className="font-medium">{word.term}</span> <span className="text-muted-foreground">({word.translation})</span>
+          <input className="mt-1 block w-full rounded-md border bg-background p-2" value={sentences[index] ?? ''} maxLength={MAX_PRACTICE_MESSAGE} disabled={localDone}
+            onChange={(event) => setSentences((current) => current.map((value, i) => i === index ? event.target.value : value))} />
+          <span className="text-xs text-muted-foreground">{localHits[index] ? 'Target word found' : 'Use this word in your sentence'}</span>
+        </label>)}</div>
+        <Button className="mt-4" disabled={localDone || !localHits.every(Boolean)} onClick={() => void finishLocal()}>{localDone ? 'Completed' : 'Complete practice'}</Button>
+        {localDone && <Button className="mt-4 ml-2" variant="outline" onClick={() => { setSentences(['', '', '']); setLocalDone(false); }}>New local round</Button>}
+      </Panel> : <Panel title="Three-turn AI scenario">
+        <p className="mb-3 text-xs text-muted-foreground">Starting is optional. Your messages and three target words go to the configured AI provider. A completed session normally uses three model calls; retrying a failed turn can add calls. The transcript stays in this page only.</p>
+        <label className="block text-sm">Scenario
+          <select className="mt-1 block w-full max-w-xs rounded-md border bg-background p-2" value={scenario} disabled={!!session}
+            onChange={(event) => setScenario(event.target.value as PracticeScenario)}>
+            <option value="interview">Job interview</option><option value="everyday">Everyday life</option>
+          </select>
+        </label>
+        <p className="mt-3 text-sm">Target words: {targets.map((word) => word.term).join(', ')}</p>
+        {!session ? <Button className="mt-3" onClick={startRoleplay}>Start AI roleplay</Button> : <>
+          <p className="mt-3 text-sm">{scenario === 'interview' ? 'You are in a job interview.' : 'You meet someone during an ordinary day.'} Reply in your learning language. Turn {session.turnsUsed + 1} of {PRACTICE_TURNS}.</p>
+          <ol className="mt-3 max-h-80 space-y-2 overflow-y-auto" aria-live="polite">{messages.map((message, index) =>
+            <li key={index} className="rounded-md bg-secondary p-2 text-sm"><strong>{message.role === 'tutor' ? 'Partner' : 'You'}:</strong> {message.text}</li>)}</ol>
+          {session.turnsUsed < PRACTICE_TURNS ? <form className="mt-3 flex gap-2" onSubmit={(event) => void send(event)}>
+            <label htmlFor="roleplay-input" className="sr-only">Your reply</label>
+            <input id="roleplay-input" className="min-w-0 flex-1 rounded-md border bg-background p-2" value={input} maxLength={MAX_PRACTICE_MESSAGE}
+              onChange={(event) => setInput(event.target.value)} placeholder="Write your reply…" />
+            <Button type="submit" disabled={busy || input.trim().length < 2}><Send className="size-4" /> {busy ? 'Sending…' : 'Send'}</Button>
+          </form> : <p className="mt-3 text-sm"><strong>Session complete.</strong> {session.lastFeedback || 'You completed all three turns.'}</p>}
+          <Button className="mt-3" variant="outline" disabled={busy} onClick={() => { setSession(null); setMessages([]); }}>New session</Button>
+        </>}
+      </Panel>}
+    {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+    <p className="text-xs text-muted-foreground">Pilot completions on this device: local {stats.localCompleted} · AI roleplay {stats.roleplayCompleted}.</p>
+  </div>;
 }

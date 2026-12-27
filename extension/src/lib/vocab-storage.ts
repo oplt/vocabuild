@@ -29,6 +29,8 @@ import {
     type WordRow,
 } from './local-database';
 import {HISTORY_REVISION_KEY} from './history';
+import {READ_DRAFT_KEY, SAVED_READS_KEY} from './saved-reads';
+import {PRACTICE_STATS_KEY} from './practice-pilot';
 import {BACKFILL_MARKER, ensureReviewHistoryReady} from './review-history';
 import { canonicalCardIdentity } from './word-identity';
 import {
@@ -1327,14 +1329,23 @@ export async function resetAllLearningData(): Promise<void> {
         EXERCISE_ATTEMPTS_STORAGE_KEY,
         undefined,
     );
+    const savedReads = await extensionStorage.get<unknown>(SAVED_READS_KEY, undefined);
+    const readDraft = await extensionStorage.get<unknown>(READ_DRAFT_KEY, undefined);
+    const practiceStats = await extensionStorage.get<unknown>(PRACTICE_STATS_KEY, undefined);
     const snapshots = [
         [REVIEW_LOGS_STORAGE_KEY, reviewLogs],
         [EXERCISE_ATTEMPTS_STORAGE_KEY, exerciseAttempts],
+        [SAVED_READS_KEY, savedReads],
+        [READ_DRAFT_KEY, readDraft],
+        [PRACTICE_STATS_KEY, practiceStats],
     ] as const;
 
     try {
         await extensionStorage.remove(REVIEW_LOGS_STORAGE_KEY);
         await extensionStorage.remove(EXERCISE_ATTEMPTS_STORAGE_KEY);
+        await extensionStorage.remove(SAVED_READS_KEY);
+        await extensionStorage.remove(READ_DRAFT_KEY);
+        await extensionStorage.remove(PRACTICE_STATS_KEY);
 
         await db.transaction(
             'rw',

@@ -81,6 +81,44 @@ describe('buildCandidates', () => {
     expect(candidates.length).toBeLessThanOrEqual(6);
   });
 
+  it('omits oversized definitions instead of cutting off negated senses', () => {
+    const candidates = buildCandidates('bank', [
+      section('nl', {
+        partOfSpeech: 'noun',
+        definitions: [`not ${'x'.repeat(700)} bank`, 'sofa'],
+      }),
+    ]);
+
+    expect(candidates.map((candidate) => candidate.definition)).toEqual(['sofa']);
+  });
+
+  it('retains a complete relevant sentence from oversized dictionary text', () => {
+    const relevant = 'This is not a river bank.';
+    const candidates = buildCandidates('bank', [
+      section('nl', {
+        partOfSpeech: 'noun',
+        definitions: [`${'Filler. '.repeat(100)}${relevant} More detail.`, 'sofa'],
+      }),
+    ]);
+
+    expect(candidates.map((candidate) => candidate.definition)).toEqual([relevant, 'sofa']);
+  });
+
+  it('keeps candidate IDs stable when definition text is bounded', () => {
+    const definition = `${'Filler. '.repeat(100)}This is not a river bank.`;
+    const [candidate] = buildCandidates('bank', [
+      section('nl', { partOfSpeech: 'noun', definitions: [definition] }),
+    ]);
+
+    expect(candidate?.definition).toBe('This is not a river bank.');
+    expect(candidate?.id).toBe(stableCandidateId({
+      sourceLanguage: 'nl',
+      unit: 'bank',
+      partOfSpeech: 'noun',
+      definition,
+    }));
+  });
+
   it('deduplicates identical evidence', () => {
     const dup = [
       section('nl', { partOfSpeech: 'noun', definitions: ['sofa', 'sofa'] }),

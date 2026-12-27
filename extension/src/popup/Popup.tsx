@@ -1,13 +1,14 @@
-import {useEffect, useState, type ReactNode} from 'react';
+import {useEffect, useRef, useState, type ReactNode} from 'react';
 import {
     Alert,
     Box,
     Button,
-    ButtonBase,
     Divider,
     IconButton,
     LinearProgress,
     MenuItem,
+    Skeleton,
+    Tooltip,
     Select,
     Switch,
     Typography,
@@ -15,15 +16,18 @@ import {
 import {
     BookOpen,
     ChevronDown,
-    ChevronRight,
     History,
+    ArrowRight,
+    BookmarkPlus,
     LineChart,
     Settings,
 } from 'lucide-react';
 
 import {TARGET_LANG_OPTIONS, isTargetLang, loadSettings, saveSettings} from '../lib/settings';
-import type {OpenHistoryDrawerResponse, TargetLang, TestConnectionResponse} from '../lib/types';
+import type {TargetLang, TestConnectionResponse} from '../lib/types';
 import {isRtlLanguage} from '../theme';
+import {extensionStorage} from '../lib/extension-storage';
+import {normalizeReadDraft, READ_DRAFT_KEY} from '../lib/saved-reads';
 
 /** Extension pages opened from the popup. Adjust to match your build output. */
 const PAGES = {
@@ -32,6 +36,7 @@ const PAGES = {
     dashboard: 'dashboard.html',
     history: 'dashboard.html?page=history',
     settings: 'dashboard.html?page=settings',
+    reader: 'dashboard.html?page=reader',
 } as const;
 
 type PopupStats = {
@@ -67,6 +72,10 @@ export function Popup() {
     const [busy, setBusy] = useState(true);
     const [result, setResult] = useState<TestConnectionResponse | null>(null);
     const [stats, setStats] = useState<PopupStats | null>(null);
+    const [saving, setSaving] = useState(false);
+    const [pageBusy, setPageBusy] = useState(false);
+    const settingsLock = useRef(false);
+    const pageLock = useRef(false);
 
     useEffect(() => {
         let cancelled = false;
@@ -103,6 +112,10 @@ export function Popup() {
         setResult({ok: false, error: {code: 'unknown', message}});
 
     const toggleEnabled = async (nextEnabled: boolean) => {
+        if (settingsLock.current) return;
+        settingsLock.current = true;
+        setSaving(true);
+        setResult(null);
         const previous = enabled;
         setEnabled(nextEnabled);
         try {
@@ -110,10 +123,17 @@ export function Popup() {
         } catch {
             setEnabled(previous);
             showError('Could not update extension state. Try again.');
+        } finally {
+            settingsLock.current = false;
+            setSaving(false);
         }
     };
 
     const changeLang = async (nextLang: TargetLang) => {
+        if (settingsLock.current) return;
+        settingsLock.current = true;
+        setSaving(true);
+        setResult(null);
         const previous = lang;
         setLang(nextLang);
         try {
@@ -121,197 +141,194 @@ export function Popup() {
         } catch {
             setLang(previous);
             showError('Could not change language. Try again.');
+        } finally {
+            settingsLock.current = false;
+            setSaving(false);
         }
     };
 
-    const openHistory = async () => {
+    const capturePage = async () => {
+        if (pageLock.current) return;
+        pageLock.current = true;
+        setPageBusy(true);
         setResult(null);
         try {
-            const response = (await chrome.runtime.sendMessage({
-                type: 'OPEN_HISTORY_DRAWER',
-            })) as OpenHistoryDrawerResponse | undefined;
-            if (response?.ok) {
-                window.close();
-                return;
+            const [tab] = await chrome.tabs.query({active: true, lastFocusedWindow: true});
+            if (!tab?.id) {
+                throw new Error('Open a web article before saving it.');
             }
-            if (response?.fallback) {
-                openPage(PAGES.history);
-                return;
-            }
-            setResult({
-                ok: false,
-                error: response?.error ?? {
-                    code: 'unknown',
-                    message: 'Could not open the history drawer on this page.',
-                },
-            });
-        } catch {
-            showError('Could not open lookup history. Try again.');
+            const response = await chrome.tabs.sendMessage(tab.id, {type: 'CAPTURE_READABLE_PAGE'}) as
+                {ok: true; draft: unknown} | {ok: false; error: string};
+            if (!response?.ok) throw new Error(response?.error ?? 'Could not read this page.');
+            await extensionStorage.set(READ_DRAFT_KEY, normalizeReadDraft(response.draft));
+            openPage(PAGES.reader);
+        } catch (error) {
+            showError(error instanceof Error ? error.message : 'Could not save this page.');
+        } finally {
+            pageLock.current = false;
+            setPageBusy(false);
         }
     };
 
     const langLabel = TARGET_LANG_OPTIONS.find((o) => o.value === lang)?.label ?? lang;
     const goalPercent = stats && stats.goalTarget > 0
-        ? Math.min(100, (stats.goalDone / stats.goalTarget) * 100)
+        ? Math.max(0, Math.min(100, (stats.goalDone / stats.goalTarget) * 100))
         : 0;
+    const caughtUp = stats !== null && stats.dueCount === 0;
+    const settingsDisabled = busy || saving;
 
     return (
         <Box
             component="main"
             dir={isRtlLanguage(lang) ? 'rtl' : 'ltr'}
+            aria-label="Vocabuild"
+            aria-busy={busy}
             sx={{
-                width: 270,
+                width: 340,
+                maxWidth: '100vw',
+                boxSizing: 'border-box',
                 p: 2,
                 display: 'flex',
                 flexDirection: 'column',
-                gap: 1.5,
+                gap: 2,
                 bgcolor: 'background.default',
                 color: 'text.primary',
+                // Use explicit radii: theme spacing multipliers can create oversized corners.
+                '& .MuiButton-root': {borderRadius: '10px', textTransform: 'none'},
+                '& .MuiButtonBase-root.Mui-focusVisible': {
+                    outline: '2px solid',
+                    outlineColor: 'primary.main',
+                    outlineOffset: 2,
+                },
             }}
         >
-            <Box component="header" sx={{display: 'flex', alignItems: 'center', justifyContent: 'space-between'}}>
-                <Box sx={{display: 'flex', alignItems: 'center', gap: 1.5}}>
-                    <Box
-                        aria-hidden
-                        sx={{
-                            width: 36,
-                            height: 36,
-                            borderRadius: 2,
-                            bgcolor: 'primary.main',
-                            display: 'grid',
-                            placeItems: 'center',
-                            color: 'primary.contrastText',
-                        }}
-                    >
-                        <BookOpen size={18}/>
-                    </Box>
-                    <Typography component="h1" sx={{fontSize: 18, fontWeight: 700}}>
-                        vocabuild
-                    </Typography>
+            <Box component="header" sx={{display: 'flex', alignItems: 'center', gap: 1}}>
+                <Box aria-hidden="true" sx={{
+                    width: 34, height: 34, borderRadius: '10px',
+                    bgcolor: 'primary.main', color: 'primary.contrastText',
+                    display: 'grid', placeItems: 'center', flexShrink: 0,
+                }}>
+                    <BookOpen size={19}/>
                 </Box>
-                <IconButton size="small" aria-label="Settings" onClick={() => openPage(PAGES.settings)}>
-                    <Settings size={18}/>
-                </IconButton>
-            </Box>
+                <Typography component="h1" sx={{fontSize: 19, fontWeight: 750, letterSpacing: '-0.4px', flex: 1}}>
+                    vocabuild
+                </Typography>
+                <Box component="nav" aria-label="Vocabuild pages" sx={{display: 'flex', gap: 0.25}}>
 
-            <Select
-                variant="standard"
-                disableUnderline
-                value={lang}
-                disabled={busy}
-                onChange={(e) => isTargetLang(e.target.value) && void changeLang(e.target.value)}
-                IconComponent={(props) => <ChevronDown size={15} {...props} />}
-                renderValue={() => `Learning ${langLabel}`}
-                inputProps={{'aria-label': 'Learning language'}}
-                sx={{fontSize: 15, fontWeight: 500, '& .MuiSelect-select': {py: 1}}}
-                MenuProps={{
-                    anchorOrigin: {vertical: 'bottom', horizontal: 'right'},
-                    transformOrigin: {vertical: 'top', horizontal: 'left'},
-                    PaperProps: {
-                        sx: {
-                            minWidth: '0 !important',
-                            width: 'fit-content !important',
-                            maxWidth: '150px !important',
-                            '& .MuiList-root': {
-                                paddingTop: 0.5,
-                                paddingBottom: 0.5,
-                            },
-                            '& .MuiMenuItem-root': {
-                                minHeight: 'auto',
-                                py: 1,
-                                px: 1,
-                                fontSize: 15,
-                                whiteSpace: 'nowrap',
-                            },
-                        },
-                    },
-                }}
-            >
-                {TARGET_LANG_OPTIONS.map((o) => (
-                    <MenuItem key={o.value} value={o.value}>{o.label}</MenuItem>
-                ))}
-            </Select>
-
-            <Box
-                sx={{
-                    bgcolor: 'background.paper',
-                    border: 1,
-                    borderColor: 'divider',
-                    borderRadius: 2,
-                    p: 2,
-                    boxShadow: 1,
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 1,
-                }}
-            >
-                <Typography variant="body2" color="text.secondary">{"Today's goal"}</Typography>
-                <Box sx={{display: 'flex', alignItems: 'baseline', justifyContent: 'space-between'}}>
-                    <Typography sx={{fontSize: 20, fontWeight: 500}}>
-                        {stats ? `${stats.goalDone} / ${stats.goalTarget}` : '—'}
-                    </Typography>
-                    <Typography variant="body2" color="text.secondary">words</Typography>
+                    <NavIcon icon={<BookmarkPlus size={18}/>} label="Save page to read later"
+                             disabled={pageBusy}
+                             onClick={() => void capturePage()}/>
+                    <NavIcon icon={<LineChart size={18}/>} label="Learning dashboard"
+                             onClick={() => openPage(PAGES.dashboard)}/>
+                    <NavIcon icon={<History size={18}/>} label="Recent lookups"
+                             onClick={() => openPage(PAGES.history)}/>
+                    <NavIcon icon={<Settings size={18}/>} label="Settings"
+                             onClick={() => openPage(PAGES.settings)}/>
                 </Box>
-                <LinearProgress
-                    variant="determinate"
-                    value={goalPercent}
-                    aria-label="Daily goal progress"
-                    sx={{height: 6, borderRadius: 1, bgcolor: 'action.hover'}}
-                />
             </Box>
 
-            <Box sx={{display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 1}}>
-                <StatCard label="Vocabulary" value={stats ? numberFormat.format(stats.vocabularyCount) : '—'}/>
-                <StatCard label="Due for review" value={stats ? numberFormat.format(stats.dueCount) : '—'}/>
+            <Box>
+                <Typography component="label" htmlFor="popup-language" sx={{display: 'block', fontSize: 12, fontWeight: 600, mb: 0.75}}>
+                    Learning language
+                </Typography>
+                <Select
+                    fullWidth
+                    size="small"
+                    value={lang}
+                    disabled={settingsDisabled}
+                    onChange={(event) => isTargetLang(event.target.value) && void changeLang(event.target.value)}
+                    IconComponent={(props) => <ChevronDown size={18} {...props}/>}
+                    renderValue={() => langLabel}
+                    inputProps={{id: 'popup-language', 'aria-label': 'Learning language'}}
+                    sx={{
+                        borderRadius: '10px', bgcolor: 'background.paper', fontSize: 14,
+                        '& .MuiSelect-select': {py: 1.25},
+                    }}
+                    MenuProps={{PaperProps: {sx: {maxHeight: 300, borderRadius: '10px'}}}}
+                >
+                    {TARGET_LANG_OPTIONS.map((option) => (
+                        <MenuItem key={option.value} value={option.value}>{option.label}</MenuItem>
+                    ))}
+                </Select>
             </Box>
 
-            <Button
-                variant="contained"
-                size="large"
-                disableElevation
-                disabled={stats?.dueCount === 0}
-                onClick={() => openPage(PAGES.review)}
-                sx={{py: 1, fontSize: 15}}
-            >
-                {stats?.dueCount === 0
-                    ? 'All caught up'
-                    : `Start review${stats ? ` · ${stats.reviewMinutes} min` : ''}`}
-            </Button>
+            <Box component="section" aria-labelledby="popup-today" sx={{display: 'flex', flexDirection: 'column', gap: 1.25}}>
+                <Box sx={{display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 1}}>
+                    <Typography id="popup-today" component="h2" sx={{fontSize: 14, fontWeight: 650}}>
+                        Today's goal
+                    </Typography>
+                    {busy ? <Skeleton width={110} animation={false}/> : (
+                        <Typography sx={{fontSize: 13, fontVariantNumeric: 'tabular-nums'}}>
+                            {stats ? `${numberFormat.format(stats.goalDone)} of ${numberFormat.format(stats.goalTarget)} words` : 'Unavailable'}
+                        </Typography>
+                    )}
+                </Box>
+                {busy ? <Skeleton variant="rounded" height={6} animation={false}/> : stats && stats.goalTarget > 0 ? (
+                    <LinearProgress
+                        variant="determinate"
+                        value={goalPercent}
+                        aria-label="Daily goal progress"
+                        aria-valuetext={`${stats.goalDone} of ${stats.goalTarget} words`}
+                        sx={{height: 6, borderRadius: '6px', bgcolor: 'action.hover', '& .MuiLinearProgress-bar': {borderRadius: '6px'}}}
+                    />
+                ) : null}
 
-            <Box component="nav" aria-label="Vocabuild pages" sx={{display: 'flex', flexDirection: 'column'}}>
-                <NavRow icon={<LineChart size={15}/>} label="Learning dashboard"
-                        onClick={() => openPage(PAGES.dashboard)}/>
-                <NavRow icon={<History size={15}/>} label="Recent lookups" onClick={() => void openHistory()}/>
+                <Box sx={{
+                    display: 'grid', gridTemplateColumns: '1fr 1fr',
+                    bgcolor: 'background.paper', border: 1, borderColor: 'divider',
+                    borderRadius: '12px', overflow: 'hidden', mt: 0.5,
+                }}>
+                    <StatButton label="Saved words" loading={busy}
+                                value={stats ? numberFormat.format(stats.vocabularyCount) : '—'}
+                                onClick={() => openPage(PAGES.vocabulary)}/>
+                    <StatButton label="Due for review" loading={busy}
+                                value={stats ? numberFormat.format(stats.dueCount) : '—'}
+                                onClick={() => openPage(PAGES.review)} separated/>
+                </Box>
+
+                <Button
+                    variant="contained"
+                    fullWidth
+                    disableElevation
+                    disabled={busy}
+                    endIcon={busy ? undefined : <ArrowRight size={18} style={{transform: isRtlLanguage(lang) ? 'rotate(180deg)' : undefined}}/>}
+                    onClick={() => openPage(caughtUp ? PAGES.vocabulary : PAGES.review)}
+                    sx={{minHeight: 44, fontSize: 14, fontWeight: 700, mt: 0.25}}
+                >
+                    {busy ? 'Loading your words…' : caughtUp ? 'Explore your vocabulary' : stats
+                        ? `Review ${numberFormat.format(stats.dueCount)} ${stats.dueCount === 1 ? 'word' : 'words'}`
+                        : 'Open review'}
+                </Button>
+                <Typography role="status" sx={{fontSize: 12, textAlign: 'center', minHeight: 18}}>
+                    {busy ? 'Getting your learning progress' : caughtUp ? 'All caught up. No words due for review.'
+                        : stats && stats.reviewMinutes > 0 ? `About ${numberFormat.format(stats.reviewMinutes)} ${stats.reviewMinutes === 1 ? 'minute' : 'minutes'}`
+                        : stats ? 'A quick practice session' : 'Progress is unavailable. You can still open review.'}
+                </Typography>
             </Box>
 
             <Divider/>
 
-            <Box sx={{display: 'flex', alignItems: 'center', justifyContent: 'space-between'}}>
-                <Box sx={{display: 'flex', alignItems: 'center', gap: 2}}>
-                    <Box
-                        aria-hidden
-                        sx={{
-                            width: 8,
-                            height: 8,
-                            borderRadius: '50%',
-                            bgcolor: enabled ? 'success.main' : 'text.disabled'
-                        }}
-                    />
-                    <Typography variant="body2" color="text.secondary" id="enabled-label">
-                        {enabled ? 'Active on websites' : 'Paused on websites'}
+            <Box sx={{display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1}}>
+                <Box>
+                    <Typography id="enabled-label" sx={{fontSize: 13, fontWeight: 600}}>
+                        {enabled ? 'Enabled on websites' : 'Paused on websites'}
+                    </Typography>
+                    <Typography id="enabled-description" sx={{fontSize: 12, mt: 0.25}}>
+                        {saving ? 'Saving preferences…' : 'Applies across websites'}
                     </Typography>
                 </Box>
                 <Switch
                     color="success"
                     checked={enabled}
-                    disabled={busy}
+                    disabled={settingsDisabled}
                     onChange={(_, checked) => void toggleEnabled(checked)}
-                    inputProps={{'aria-labelledby': 'enabled-label'}}
+                    inputProps={{'aria-labelledby': 'enabled-label', 'aria-describedby': 'enabled-description'}}
                 />
             </Box>
 
+            {pageBusy && <Typography role="status" sx={{fontSize: 12}}>Opening your reading tools…</Typography>}
             {result && (
-                <Alert severity={result.ok ? 'success' : 'error'} onClose={() => setResult(null)}>
+                <Alert severity={result.ok ? 'success' : 'error'} onClose={() => setResult(null)} sx={{fontSize: 13, borderRadius: '10px'}}>
                     {result.ok ? 'Saved. Connection succeeded.' : result.error.message}
                 </Alert>
             )}
@@ -319,47 +336,53 @@ export function Popup() {
     );
 }
 
-function StatCard({label, value}: { label: string; value: string }) {
+function StatButton({label, value, loading, onClick, separated = false}: {
+    label: string;
+    value: string;
+    loading: boolean;
+    onClick: () => void;
+    separated?: boolean;
+}) {
     return (
-        <Box
+        <Button
+            onClick={onClick}
+            aria-label={`${label}: ${loading ? 'loading' : value}`}
             sx={{
-                bgcolor: 'background.paper',
-                border: 1,
-                borderColor: 'divider',
-                borderRadius: 2.5,
-                p: 3,
-                boxShadow: 1,
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 1,
+                display: 'flex', flexDirection: 'column', alignItems: 'flex-start',
+                gap: 0.25, px: 1.5, py: 1.25, minWidth: 0,
+                color: 'text.primary', borderRadius: '0 !important',
+                ...(separated ? {borderInlineStart: '1px solid', borderColor: 'divider'} : {}),
             }}
         >
-            <Typography variant="body2" color="text.secondary">{label}</Typography>
-            <Typography sx={{fontSize: 20, fontWeight: 700}}>{value}</Typography>
-        </Box>
+            {loading ? <Skeleton width={38} height={28} animation={false}/> : (
+                <Typography component="span" sx={{fontSize: 22, fontWeight: 750, lineHeight: 1.3, fontVariantNumeric: 'tabular-nums'}}>{value}</Typography>
+            )}
+            <Typography component="span" sx={{fontSize: 12, fontWeight: 400}}>{label}</Typography>
+        </Button>
     );
 }
 
-function NavRow({icon, label, onClick}: { icon: ReactNode; label: string; onClick: () => void }) {
+function NavIcon({icon, label, onClick, disabled = false}: {
+    icon: ReactNode;
+    label: string;
+    onClick: () => void;
+    disabled?: boolean;
+}) {
     return (
-        <ButtonBase
-            onClick={onClick}
-            sx={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 2.5,
-                py: 2,
-                px: 1.5,
-                borderRadius: 2,
-                justifyContent: 'flex-start',
-                textAlign: 'left',
-                transition: 'background-color 160ms ease',
-                '&:hover, &.Mui-focusVisible': {bgcolor: 'action.hover'},
-            }}
-        >
-            <Box sx={{display: 'flex', color: 'text.secondary'}}>{icon}</Box>
-            <Typography sx={{flex: 1, fontSize: 15, fontWeight: 500}}>{label}</Typography>
-            <ChevronRight size={16}/>
-        </ButtonBase>
+        <Tooltip title={label} arrow>
+            <span>
+                <IconButton
+                    aria-label={label}
+                    disabled={disabled}
+                    onClick={onClick}
+                    sx={{
+                        width: 36, height: 36, color: 'text.primary', borderRadius: '10px',
+                        '&:hover': {bgcolor: 'action.hover'},
+                    }}
+                >
+                    {icon}
+                </IconButton>
+            </span>
+        </Tooltip>
     );
 }

@@ -1,10 +1,10 @@
 import { isHostExcluded, loadUnifiedSettings } from '../lib/settings-repository';
-import type { OpenHistoryDrawerResponse } from '../lib/types';
 import { isEditableTarget } from './selection';
+import { captureReadablePage } from './read-capture';
 
 let contentLoaded = false;
 
-// Tiny bootstrap: React and MUI load only after the first text selection or history request.
+// Tiny bootstrap: React and MUI load only after the first text selection.
 function onMouseUp(event: MouseEvent): void {
   if (event.button !== 0 || isEditableTarget(event)) return;
   window.setTimeout(() => {
@@ -46,38 +46,16 @@ chrome.runtime.onMessage.addListener(
   (
     message: unknown,
     _sender,
-    sendResponse: (response: OpenHistoryDrawerResponse) => void,
+    sendResponse: (response: unknown) => void,
   ) => {
-    if (
-      typeof message !== 'object' ||
-      message === null ||
-      (message as { type?: unknown }).type !== 'OPEN_HISTORY_DRAWER'
-    ) {
-      return undefined;
+    if (typeof message === 'object' && message !== null &&
+      (message as { type?: unknown }).type === 'CAPTURE_READABLE_PAGE') {
+      void captureReadablePage().then(
+        (draft) => sendResponse({ ok: true, draft }),
+        (error: unknown) => sendResponse({ ok: false, error: error instanceof Error ? error.message : 'Page capture failed.' }),
+      );
+      return true;
     }
-
-    document.removeEventListener('mouseup', onMouseUp, true);
-    import('./ContentScript')
-      .then((module) => {
-        contentLoaded = true;
-        module.mountContentScript();
-        module.openHistoryDrawer();
-        sendResponse({ ok: true });
-      })
-      .catch((error: unknown) => {
-        console.warn('[Vocabuild] Could not open the history drawer.', error);
-        if (!contentLoaded) {
-          document.addEventListener('mouseup', onMouseUp, true);
-        }
-        sendResponse({
-          ok: false,
-          error: {
-            code: 'unknown',
-            message: 'Could not load the history drawer on this page.',
-          },
-        });
-      });
-
-    return true;
+    return undefined;
   },
 );

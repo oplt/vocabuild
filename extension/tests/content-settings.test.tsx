@@ -65,7 +65,7 @@ beforeEach(() => {
 
 afterEach(() => {
     delete (window as unknown as Record<string, unknown>).__vocabuildContentScriptMounted__
-    document.querySelectorAll('vocabuild-root, vocabuild-history-root').forEach((node) => node.remove())
+    document.querySelectorAll('vocabuild-root').forEach((node) => node.remove())
     vi.unstubAllGlobals()
     vi.restoreAllMocks()
 })

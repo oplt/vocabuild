@@ -1,8 +1,6 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
 import {
   BookOpen,
-  BookText,
-  Bot,
   ChartLine,
   CircleUserRound,
   Dumbbell,
@@ -52,21 +50,17 @@ const StoryPage = lazy(() =>
   })),
 );
 
+const ReaderPage = lazy(() =>
+  import('./pages/reader').then((module) => ({ default: module.ReaderPage })),
+);
+
 const TutorPage = lazy(() =>
-  import('./pages/tutor').then((module) => ({
-    default: module.TutorPage,
-  })),
+  import('./pages/tutor').then((module) => ({ default: module.TutorPage })),
 );
 
 const AnalyticsPage = lazy(() =>
   import('./pages/analytics').then((module) => ({
     default: module.AnalyticsPage,
-  })),
-);
-
-const ReaderPage = lazy(() =>
-  import('./pages/reader').then((module) => ({
-    default: module.ReaderPage,
   })),
 );
 
@@ -84,6 +78,11 @@ import {
   SETTINGS_STORAGE_KEY,
   type UnifiedSettings,
 } from '@/lib/settings-repository'
+import {
+  DAILY_STORIES_STORAGE_KEY,
+  getLocalDateKey,
+  type GeneratedStory,
+} from '@/lib/story-generator'
 import { useExtensionStorage } from '@/hooks/use-extension-storage'
 import { useDashboardAggregate } from '@/hooks/use-dashboard-aggregate'
 import { useVocabulary } from '@/hooks/use-vocabulary'
@@ -105,10 +104,8 @@ const nav: { id: PageId; label: string; icon: typeof LayoutGrid }[] = [
   { id: 'history', label: 'Lookup history', icon: History },
   { id: 'vocabulary', label: 'Vocabulary', icon: NotebookTabs },
   { id: 'review', label: 'Review', icon: Layers },
-  { id: 'exercises', label: 'Exercises', icon: Dumbbell },
+  { id: 'exercises', label: 'Use words', icon: Dumbbell },
   { id: 'story', label: 'Daily Story', icon: Sparkles },
-  { id: 'reader', label: 'Reader', icon: BookText },
-  { id: 'tutor', label: 'Vocabulary practice', icon: Bot },
   { id: 'analytics', label: 'Analytics', icon: ChartLine },
   { id: 'settings', label: 'Settings', icon: Settings },
 ]
@@ -116,6 +113,7 @@ const nav: { id: PageId; label: string; icon: typeof LayoutGrid }[] = [
 function getInitialPage(): PageId {
   if (typeof window === 'undefined') return 'overview'
   const param = new URLSearchParams(window.location.search).get('page')
+  if (param === 'reader' || param === 'tutor') return param
   if (param && nav.some((item) => item.id === param)) {
     return param as PageId
   }
@@ -182,10 +180,25 @@ export function AppShell() {
     EXERCISE_ATTEMPTS_STORAGE_KEY,
     [],
   )
+  const [storedStories] = useExtensionStorage<Record<string, GeneratedStory> | null>(
+    DAILY_STORIES_STORAGE_KEY,
+    {},
+  )
   const exerciseAttempts = useMemo(
     () => (Array.isArray(storedExerciseAttempts) ? storedExerciseAttempts : []),
     [storedExerciseAttempts],
   )
+  const hasTodayStory = useMemo(() => {
+    if (!storedStories || typeof storedStories !== 'object') return false
+    const todayKey = getLocalDateKey()
+    const targetLang = settings.learningLanguage.toLowerCase().split('-')[0]
+    return Object.values(storedStories).some(
+      (story) =>
+        story &&
+        story.dateKey === todayKey &&
+        (story.targetLanguage ?? '').toLowerCase().split('-')[0] === targetLang,
+    )
+  }, [storedStories, settings.learningLanguage])
   const aggregatePage = page === 'overview' || page === 'analytics' ? page : null
   const {
     aggregate,
@@ -362,6 +375,12 @@ export function AppShell() {
                 reviewSummary={reviewSummary}
                 reviewLogs={reviewLogs}
                 dailyGoal={settings.dailyGoal}
+                hasTodayStory={hasTodayStory}
+                aiDiagnosticsEnabled={settings.analytics}
+                onEnableAIMetrics={async () => {
+                  const saved = await saveUnifiedSettings({ ...settings, analytics: true })
+                  await setSettings(saved)
+                }}
                 onNavigate={setPage}
               />
             )}
@@ -395,7 +414,7 @@ export function AppShell() {
             {!loading && page === 'story' && (
               <StoryPage key={`${settings.learningLanguage}:${settings.level}`} words={words} targetLanguage={settings.learningLanguage} level={settings.level} settings={settings} />
             )}
-            {!loading && page === 'reader' && <ReaderPage words={words} onAdd={addWord} />}
+            {!loading && page === 'reader' && <ReaderPage words={words} targetLang={settings.translationLanguage} onAdd={addWord} />}
             {!loading && page === 'tutor' && <TutorPage words={words} language={settings.learningLanguage} />}
             {!loading && !dashboardError && aggregate && reviewSummary && page === 'analytics' && (
               <AnalyticsPage

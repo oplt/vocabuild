@@ -168,10 +168,48 @@ describe('Phase 5 lookup policy', () => {
     expect(payload.example_count).toBe(3);
     expect(payload.source_language_hint).toBe('de');
     expect(payload.existing_example_sentences).toEqual(['Sentence 1', 'Sentence 2']);
+    expect(body.response_format.json_schema.schema.properties.examples).not.toHaveProperty('minItems');
     const exampleSchema = body.response_format.json_schema.schema.properties.examples.items;
     expect(exampleSchema.required).toEqual(['sentence', 'translation', 'label', 'tense']);
     expect(exampleSchema.properties.label.type).toEqual(['string', 'null']);
     expect(exampleSchema.properties.tense.type).toEqual(['string', 'null']);
+  });
+
+  it('rejects an incorrect additional-example count after generation', async () => {
+    const base = normalizeLookup(content(2), 'gezellig', [], 2);
+    fetchMock.mockResolvedValue(groq({
+      examples: [{ sentence: 'Only one.', translation: 'Only one.' }],
+    }));
+
+    const result = await lookupMoreExamplesDirect(request({ exampleCount: 2 }), base);
+
+    expect(result).toMatchObject({ ok: false, error: { code: 'generation_failed' } });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('bounds context for lazy additional examples', async () => {
+    const base = normalizeLookup(content(2), 'gezellig', [], 2);
+    const relevant = 'Het is niet gezellig.';
+    const longText = `${'Filler. '.repeat(400)}${relevant} More detail.`;
+    fetchMock.mockResolvedValue(
+      groq({
+        examples: Array.from({ length: 3 }, (_, index) => ({
+          sentence: `Additional ${index + 1}`,
+          translation: `Extra translation ${index + 1}`,
+        })),
+      }),
+    );
+
+    const result = await lookupMoreExamplesDirect(
+      request({ exampleCount: 2, sentence: longText, context: longText }),
+      base,
+    );
+
+    expect(result.ok).toBe(true);
+    const body = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body));
+    const payload = JSON.parse(body.messages[1].content);
+    expect(payload.sentence).toBe(relevant);
+    expect(payload.context).toBe(relevant);
   });
 
   it('keeps complementary tense labels in the fast additional-example flow', async () => {
@@ -206,6 +244,34 @@ describe('Phase 5 lookup policy', () => {
       expect.objectContaining({ tense: 'present' }),
       expect.objectContaining({ tense: 'past' }),
     ]);
+  });
+
+  it('keeps the additional-example system prompt stable across lexical types', async () => {
+    const verbBase = normalizeLookup(verbContent(2), 'gaan', [], 2);
+    const nounBase = normalizeLookup(content(2), 'gezellig', [], 2);
+    fetchMock.mockResolvedValue(
+      groq({
+        examples: Array.from({ length: 3 }, (_, index) => ({
+          sentence: `Additional ${index + 1}`,
+          translation: `Extra translation ${index + 1}`,
+        })),
+      }),
+    );
+
+    await lookupMoreExamplesDirect(
+      request({ word: 'gaan', sentence: 'Ik ga naar huis.', exampleCount: 2 }),
+      verbBase,
+    );
+    await lookupMoreExamplesDirect(request({ exampleCount: 2 }), nounBase);
+
+    const systemPrompts = fetchMock.mock.calls.map((call) => {
+      const body = JSON.parse(String(call[1]?.body));
+      return body.messages[0].content;
+    });
+    expect(systemPrompts[0]).toBe(systemPrompts[1]);
+    const verbBody = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body));
+    const verbPayload = JSON.parse(verbBody.messages[1].content);
+    expect(verbPayload.verb_instructions).toContain('present perfect');
   });
 
   it('accepts Markdown-fenced JSON from a local provider', async () => {

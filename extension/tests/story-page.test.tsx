@@ -17,11 +17,13 @@ import {
   getStorySelectionKey,
   getStoryStorageKey,
   type GeneratedStory,
+  type StoryTopic,
 } from '../src/lib/story-generator'
 import type {Word} from '../src/lib/vocab-data'
 
 const mocks = vi.hoisted(() => ({
   generateDailyStory: vi.fn(),
+  generateStoryExercises: vi.fn(),
   selectDueVocabulary: vi.fn(),
 }))
 
@@ -30,6 +32,7 @@ vi.mock('@/lib/story-generator', async (importOriginal) => {
   return {
     ...actual,
     generateDailyStory: mocks.generateDailyStory,
+    generateStoryExercises: mocks.generateStoryExercises,
     selectDueVocabulary: mocks.selectDueVocabulary,
   }
 })
@@ -93,6 +96,7 @@ function keyFor(
   targetLanguage = 'en',
   level = 'B2',
   words = [makeWord('due')],
+  topic: StoryTopic = 'surprise',
 ): string {
   return getStoryStorageKey(
     dateKey,
@@ -100,6 +104,7 @@ function keyFor(
     level,
     getStorySelectionKey(words),
     providerCacheIdentity(resolveAIProviderConfig(DEFAULT_UNIFIED_SETTINGS, {requireApiKey: false})),
+    topic,
   )
 }
 
@@ -131,6 +136,7 @@ beforeEach(() => {
   window.localStorage.clear()
   vi.stubGlobal('chrome', undefined)
   mocks.generateDailyStory.mockReset()
+  mocks.generateStoryExercises.mockReset()
   mocks.selectDueVocabulary.mockReset().mockImplementation((words: Word[]) => words)
   vi.useFakeTimers({toFake: ['Date']})
   vi.setSystemTime(new Date(2025, 0, 10, 12))
@@ -169,6 +175,19 @@ describe('StoryPage generation and cache identity', () => {
 
     expect(await screen.findByText('Current story')).toBeInTheDocument()
     expect(screen.queryByText('Legacy story')).not.toBeInTheDocument()
+  })
+
+  it('reuses a compatible date-only legacy story without auto-regeneration', async () => {
+    const today = getLocalDateKey()
+    window.localStorage.setItem('vocabuild:story-auto-generate', 'true')
+    storeStories({
+      [today]: makeStory({ id: 'legacy-only', title: 'Legacy daily story' }),
+    })
+
+    renderStory()
+
+    expect(await screen.findByText('Legacy daily story')).toBeInTheDocument()
+    expect(mocks.generateDailyStory).not.toHaveBeenCalled()
   })
 
   it('disables both generation actions when the due pool is empty', async () => {
@@ -214,6 +233,8 @@ describe('StoryPage generation and cache identity', () => {
       targetLanguage: 'en',
       preferredLevel: 'B2',
       allowOfflineFallback: false,
+      topic: 'surprise',
+      includeMoreWords: false,
     })
     const stored = JSON.parse(
       window.localStorage.getItem(`vocabuild:${DAILY_STORIES_STORAGE_KEY}`) ?? '{}',
@@ -373,5 +394,159 @@ describe('StoryPage generation and cache identity', () => {
       ) as Array<{durationMs: number}>
       expect(entries[0]?.durationMs).toBe(3000)
     })
+  })
+})
+
+describe('Phase 1 story controls', () => {
+  it('shows topic and credit information and generates with the selected topic', async () => {
+    const next = makeStory({ id: 'topic-story', topic: 'technology' })
+    mocks.generateDailyStory.mockResolvedValue(next)
+    const user = userEvent.setup()
+    renderStory()
+
+    expect(await screen.findByText(/Approximate credit use/)).toBeInTheDocument()
+    await user.selectOptions(await screen.findByLabelText('Story setting'), 'technology')
+    await user.click(screen.getAllByRole('button', { name: 'Generate daily story' })[0]!)
+
+    expect(mocks.generateDailyStory).toHaveBeenCalledWith(expect.any(Array), expect.objectContaining({
+      topic: 'technology',
+      includeMoreWords: false,
+    }))
+  })
+
+  it('offers an explicit longer-story generation action with its target set', async () => {
+    const words = [makeWord('due'), makeWord('extra')]
+    mocks.selectDueVocabulary.mockImplementation((items: Word[], min = 6) =>
+      items.slice(0, min === 15 ? 2 : 1),
+    )
+    mocks.generateDailyStory.mockResolvedValue(makeStory({ id: 'extended' }))
+    const user = userEvent.setup()
+    renderStory({ words })
+
+    expect(await screen.findByText(/Extended set/)).toBeInTheDocument()
+    await user.click((await screen.findAllByRole('button', { name: 'Include more words' }))[0]!)
+
+    expect(mocks.generateDailyStory).toHaveBeenCalledWith(expect.any(Array), expect.objectContaining({
+      includeMoreWords: true,
+    }))
+  })
+
+  it('explains and disables the longer-story action when no extra words exist', async () => {
+    renderStory()
+
+    expect(await screen.findByText(/No additional words/)).toBeInTheDocument()
+    for (const button of screen.getAllByRole('button', { name: 'Include more words' })) {
+      expect(button).toBeDisabled()
+    }
+  })
+
+  it('generates and persists practice questions only after Practice is selected', async () => {
+    const today = getLocalDateKey()
+    const words = [makeWord('due')]
+    const story = makeStory({
+      id: 'lazy-story',
+      title: 'Lazy story',
+      selectionKey: getStorySelectionKey(words),
+      exercises: [],
+    })
+    storeStories({ [keyFor(today, 'en', 'B2', words)]: story })
+    const updated = {
+      ...story,
+      exercises: [{
+        id: 'ex_1', type: 'comprehension' as const,
+        question: 'Why did the cat sleep?', options: ['Tired', 'Hungry', 'Running', 'Wet'], answerIndex: 0,
+      }],
+      exerciseVersion: 'story-exercises-v2',
+      exerciseStoryId: story.id,
+      exerciseStoryVersion: 'story-generation-v2',
+    }
+    mocks.generateStoryExercises.mockResolvedValue(updated)
+    const user = userEvent.setup()
+    renderStory({ words })
+
+    await user.click(await screen.findByRole('button', { name: 'Practice this story' }))
+
+    expect(mocks.generateStoryExercises).toHaveBeenCalledWith(expect.objectContaining({ id: 'lazy-story' }))
+    expect(mocks.generateDailyStory).not.toHaveBeenCalled()
+    expect(await screen.findByText(/Why did the cat sleep\?/)).toBeInTheDocument()
+    const stored = JSON.parse(
+      window.localStorage.getItem(`vocabuild:${DAILY_STORIES_STORAGE_KEY}`) ?? '{}',
+    ) as Record<string, GeneratedStory>
+    expect(Object.values(stored).find((entry) => entry.id === 'lazy-story')?.exercises).toHaveLength(1)
+  })
+
+  it('labels persisted legacy exercises instead of presenting them as current', async () => {
+    const today = getLocalDateKey()
+    const words = [makeWord('due')]
+    const story = makeStory({
+      id: 'legacy-exercises-story',
+      title: 'Legacy exercises story',
+      selectionKey: getStorySelectionKey(words),
+      exercises: [{
+        id: 'legacy-exercise',
+        type: 'grammar',
+        question: 'Legacy grammar question?',
+        options: ['A', 'B', 'C', 'D'],
+        answerIndex: 0,
+        explanation: 'Legacy explanation',
+      }],
+    })
+    storeStories({ [keyFor(today, 'en', 'B2', words)]: story })
+
+    renderStory({ words })
+
+    expect(await screen.findByText('Legacy practice')).toBeInTheDocument()
+    expect(screen.queryByText('Comprehension practice')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Practice this story' })).toBeInTheDocument()
+  })
+
+  it('does not reuse an AI story with unknown provider identity after a provider switch', async () => {
+    const today = getLocalDateKey()
+    const words = [makeWord('due')]
+    storeStories({
+      [keyFor(today, 'en', 'B2', words)]: makeStory({
+        id: 'unknown-provider-story',
+        title: 'Unknown provider story',
+        source: 'ai',
+        providerIdentity: undefined,
+      }),
+    })
+    const Wrapper = createWrapper()
+    render(
+      <Wrapper>
+        <StoryPage
+          words={words}
+          targetLanguage="en"
+          level="B2"
+          settings={{ ...DEFAULT_UNIFIED_SETTINGS, aiModel: 'different-model' }}
+        />
+      </Wrapper>,
+    )
+
+    expect(await screen.findByText("Ready for today's story")).toBeInTheDocument()
+    expect(screen.queryByText('Unknown provider story')).not.toBeInTheDocument()
+  })
+
+  it('keeps the saved daily story when the due selection changes', async () => {
+    const today = getLocalDateKey()
+    const initialWords = [makeWord('due')]
+    const stable = makeStory({
+      id: 'stable-story',
+      title: 'Stable daily story',
+      selectionKey: getStorySelectionKey(initialWords),
+    })
+    storeStories({ [keyFor(today, 'en', 'B2', initialWords)]: stable })
+    const Wrapper = createWrapper()
+    const { rerender } = render(
+      <Wrapper><StoryPage words={initialWords} targetLanguage="en" level="B2" /></Wrapper>,
+    )
+    expect(await screen.findByText('Stable daily story')).toBeInTheDocument()
+
+    rerender(
+      <Wrapper><StoryPage words={[makeWord('different')]} targetLanguage="en" level="B2" /></Wrapper>,
+    )
+
+    expect(await screen.findByText('Stable daily story')).toBeInTheDocument()
+    expect(mocks.generateDailyStory).not.toHaveBeenCalled()
   })
 })

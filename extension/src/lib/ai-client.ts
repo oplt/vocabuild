@@ -1,16 +1,7 @@
-import { aiMetrics, type AIUsageMetric } from './ai-metrics';
+import { aiMetrics, type AITask, type AIUsageMetric } from './ai-metrics';
 import { AI_CONTRACT_VERSION, parseRetryAfter, providerAuthenticationMessage, providerCacheIdentity, type AIProviderConfig } from './ai-policy';
 import { routeProviderCompletion } from './provider-router';
 import type { BackendErrorCode } from './types';
-
-type AITask =
-  | 'lookup'
-  | 'lookup_examples'
-  | 'story'
-  | 'story_revision'
-  | 'story_exercises'
-  | 'feedback'
-  | 'connection';
 
 type AIPriority = 'interactive' | 'background';
 
@@ -180,6 +171,7 @@ class PriorityLimiter {
 
 interface Flight {
   key: string;
+  task: AITask;
   controller: AbortController;
   promise: Promise<AICompletion>;
   consumers: number;
@@ -189,6 +181,7 @@ interface Flight {
     providerLatencyMs: number;
     retries: number;
     usage?: AIUsageMetric;
+    usageReported: boolean;
     truncated: boolean;
     schemaFailure: boolean;
   };
@@ -352,8 +345,10 @@ export class AIClient {
     }
 
     const controller = new AbortController();
+    const started = Date.now();
     const flight = {
       key,
+      task: options.task,
       controller,
       consumers: 1,
       settled: false,
@@ -361,14 +356,29 @@ export class AIClient {
         queueWaitMs: 0,
         providerLatencyMs: 0,
         retries: 0,
+        usageReported: false,
         truncated: false,
         schemaFailure: false,
       },
     } as Flight;
-    flight.promise = this.executeFlight(options, controller.signal, flight.trace).finally(() => {
-      flight.settled = true;
-      if (this.flights.get(key) === flight) this.flights.delete(key);
-    });
+    flight.promise = this.executeFlight(options, controller.signal, flight.trace)
+      .then(
+        (result) => {
+          this.recordFlightMetrics(flight, true, Date.now() - started);
+          return result;
+        },
+        (error: unknown) => {
+          if (error instanceof AIRequestError) {
+            if (error.truncated) flight.trace.truncated = true;
+            if (error.schemaFailure) flight.trace.schemaFailure = true;
+          }
+          this.recordFlightMetrics(flight, false, Date.now() - started);
+          throw error;
+        },
+      ).finally(() => {
+        flight.settled = true;
+        if (this.flights.get(key) === flight) this.flights.delete(key);
+      });
     this.flights.set(key, flight);
     return this.waitForFlight(flight, options.signal, true);
   }
@@ -381,28 +391,23 @@ export class AIClient {
     const started = Date.now();
     try {
       const result = await this.waitWithCancellation(flight, signal);
-      this.recordFlightMetrics(flight, owner, Date.now() - started);
+      if (!owner) aiMetrics.recordRequest({ totalLatencyMs: Date.now() - started });
       return result;
     } catch (error) {
-      if (error instanceof AIRequestError) {
-        if (error.truncated) flight.trace.truncated = true;
-        if (error.schemaFailure) flight.trace.schemaFailure = true;
-      }
-      this.recordFlightMetrics(flight, owner, Date.now() - started);
+      if (!owner) aiMetrics.recordRequest({ totalLatencyMs: Date.now() - started });
       throw error;
     }
   }
 
-  private recordFlightMetrics(flight: Flight, owner: boolean, totalLatencyMs: number): void {
-    if (!owner) {
-      aiMetrics.recordRequest({ totalLatencyMs });
-      return;
-    }
+  private recordFlightMetrics(flight: Flight, success: boolean, totalLatencyMs: number): void {
     aiMetrics.recordRequest({
+      task: flight.task,
+      success,
       queueWaitMs: flight.trace.queueWaitMs,
       providerLatencyMs: flight.trace.providerLatencyMs,
       totalLatencyMs,
       usage: flight.trace.usage,
+      usageReported: flight.trace.usageReported,
       retries: flight.trace.retries,
       truncated: flight.trace.truncated,
       schemaFailure: flight.trace.schemaFailure,
@@ -478,7 +483,7 @@ export class AIClient {
       trace.queueWaitMs += Date.now() - queueStarted;
 
       const providerStarted = Date.now();
-      aiMetrics.recordProviderRequest();
+      aiMetrics.recordProviderRequest(options.task);
       const attempt = await (async (): Promise<{
         response?: Response;
         data?: unknown;
@@ -538,6 +543,7 @@ export class AIClient {
       }
       const usage = readUsage(data);
       trace.usage = usage;
+      trace.usageReported = isRecord(data) && isRecord(data.usage);
       if (finishReason === 'length') trace.truncated = true;
       return {
         content,

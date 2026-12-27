@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { AIClient, AIRequestError } from '../src/lib/ai-client';
 import type { AIRequestOptions } from '../src/lib/ai-client';
+import { aiMetrics } from '../src/lib/ai-metrics';
 
 const config = {
   provider: 'groq' as const,
@@ -50,6 +51,7 @@ function deferred<T>() {
 }
 
 beforeEach(() => {
+  aiMetrics.reset();
   vi.stubGlobal('fetch', vi.fn());
 });
 
@@ -94,6 +96,8 @@ describe('AIClient', () => {
     await expect(first).resolves.toMatchObject({ content: '{"ok":true}' });
     await expect(second).resolves.toMatchObject({ content: '{"ok":true}' });
     expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(aiMetrics.snapshot().tasks.lookup.providerRequests).toBe(1);
+    expect(aiMetrics.snapshot().tasks.lookup.completed).toBe(1);
   });
 
   it('does not retry invalid credentials', async () => {
@@ -142,6 +146,8 @@ describe('AIClient', () => {
       content: '{"ok":true}',
     });
     expect(fetch).toHaveBeenCalledTimes(2);
+    expect(aiMetrics.snapshot().tasks.lookup.providerRequests).toBe(2);
+    expect(aiMetrics.snapshot().tasks.lookup.retries).toBe(1);
   });
 
   it('cancels a queued request without starting its provider call', async () => {
@@ -215,6 +221,9 @@ describe('AIClient', () => {
 
     await expect(client.request(options())).resolves.toMatchObject({
       usage: { promptTokens: 12, completionTokens: 7, reasoningTokens: 3, cachedTokens: 4 },
+    });
+    expect(aiMetrics.snapshot().tasks.lookup).toMatchObject({
+      providerRequests: 1, promptTokens: 12, completionTokens: 7, cachedTokens: 4,
     });
   });
 });

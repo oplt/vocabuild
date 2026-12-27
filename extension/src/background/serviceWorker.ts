@@ -6,6 +6,7 @@ import {
   testGroqConnection,
 } from '../lib/direct';
 import { providerLookupInput } from '../lib/lookup-policy';
+import { boundLookupTextFields } from '../lib/text-bound';
 import {
   createSingleFlight,
   lookupCacheKey,
@@ -58,16 +59,13 @@ import type {
   LookupResponse,
   LookupResult,
   LookupSuccessResponse,
-  OpenHistoryDrawerResponse,
   SpeakResponse,
   TargetLang,
   TestConnectionResponse,
 } from '../lib/types';
 
-const MAX_WORD_LENGTH = 80;
-const MAX_SENTENCE_LENGTH = 2000;
-const MAX_CONTEXT_LENGTH = 3000;
 const CACHE_PRUNE_ALARM = 'vocabuild-cache-prune';
+const LOOKUP_GENERATION_VERSION = 'bounds-v2';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -105,10 +103,9 @@ function parseLookupMessage(message: Record<string, unknown>): ParsedLookupMessa
   if (!word) return null;
   if (rawTargetLang !== undefined && !isTargetLang(rawTargetLang)) return null;
 
+  const bounded = boundLookupTextFields({ word, sentence, context });
   return {
-    word: word.slice(0, MAX_WORD_LENGTH),
-    sentence: sentence.slice(0, MAX_SENTENCE_LENGTH),
-    context: context.slice(0, MAX_CONTEXT_LENGTH),
+    ...bounded,
     targetLang: rawTargetLang,
     ...(sourceLanguageHint ? { sourceLanguageHint: sourceLanguageHint.slice(0, 16) } : {}),
   };
@@ -163,7 +160,9 @@ function lookupIdentity(
     provider: config.provider,
     model: config.model,
     endpointIdentity: providerCacheIdentity(config),
-    generationSettings: task === 'examples' ? 'examples:2048:low' : 'lookup:2048-3072:low',
+    generationSettings: task === 'examples'
+      ? `examples:2048:low:${LOOKUP_GENERATION_VERSION}`
+      : `lookup:2048-3072:low:${LOOKUP_GENERATION_VERSION}`,
     contextShared: unified.sendContext,
     task,
     exampleCount,
@@ -306,60 +305,6 @@ async function handleHistoryClear() {
     return { ok: true as const };
   } catch {
     return { ok: false as const, error: 'Could not clear lookup history.' };
-  }
-}
-
-async function handleOpenHistoryDrawer(): Promise<OpenHistoryDrawerResponse> {
-  try {
-    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    if (!tab?.id) {
-      return {
-        ok: false,
-        error: {
-          code: 'unknown',
-          message: 'No active tab found to open the history drawer.',
-        },
-      };
-    }
-
-    let response: OpenHistoryDrawerResponse | undefined;
-    try {
-      response = (await chrome.tabs.sendMessage(tab.id, {
-        type: 'OPEN_HISTORY_DRAWER',
-      })) as OpenHistoryDrawerResponse | undefined;
-    } catch {
-      return {
-        ok: false,
-        fallback: true,
-        error: {
-          code: 'unknown',
-          message: 'This page does not allow the history drawer.',
-        },
-      };
-    }
-
-    if (response?.ok) {
-      return { ok: true };
-    }
-
-    return (
-      response ?? {
-        ok: false,
-        error: {
-          code: 'unknown',
-          message: 'Could not open the history drawer on this page.',
-        },
-      }
-    );
-  } catch (error) {
-    console.warn('[Vocabuild] Could not reach the active tab for history.', error);
-    return {
-      ok: false,
-      error: {
-        code: 'unknown',
-        message: 'Could not reach the active tab to open history.',
-      },
-    };
   }
 }
 
@@ -515,7 +460,7 @@ async function handleVocabToggle(message: Record<string, unknown>): Promise<Voca
 // MV3 service workers are event driven: every async message listener must
 // return `true` so Chrome keeps the message channel open for sendResponse.
 chrome.runtime.onMessage.addListener(
-  (message: unknown, _sender, sendResponse: (response: unknown) => void) => {
+  (message: unknown, sender, sendResponse: (response: unknown) => void) => {
     if (!isRecord(message) || typeof message.type !== 'string') {
       return undefined;
     }
@@ -578,22 +523,6 @@ chrome.runtime.onMessage.addListener(
       void handleHistoryClear()
         .then((response) => sendResponse(response))
         .catch(() => sendResponse({ ok: false, error: 'Could not clear lookup history.' }));
-      return true;
-    }
-
-    if (message.type === 'OPEN_HISTORY_DRAWER') {
-      void handleOpenHistoryDrawer()
-        .then((response) => sendResponse(response))
-        .catch((error: unknown) => {
-          console.error('[Vocabuild] Unexpected history-drawer error.', error);
-          sendResponse({
-            ok: false,
-            error: {
-              code: 'unknown',
-              message: 'Could not open the history drawer.',
-            },
-          } satisfies OpenHistoryDrawerResponse);
-        });
       return true;
     }
 
@@ -663,6 +592,12 @@ chrome.runtime.onMessage.addListener(
           sendResponse({ ok: false, error: 'Could not read AI diagnostics.' });
         });
       return true;
+    }
+
+    if (message.type === 'RECORD_AI_METRIC') {
+      const fromDashboard = sender.url?.startsWith(chrome.runtime.getURL('dashboard.html')) ?? false;
+      sendResponse({ ok: fromDashboard && aiMetrics.applyRemoteEvent(message.event) });
+      return false;
     }
 
     if (message.type === 'GET_STATS') {

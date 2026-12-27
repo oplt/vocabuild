@@ -26,7 +26,6 @@ import type {
   VocabToggleMessage,
   VocabToggleResponse,
 } from '../lib/types';
-import { HistoryOverlay } from './HistoryOverlay';
 import {
   computeCardLayout,
   sameAnchor,
@@ -406,7 +405,6 @@ function ContentScript({
 /* -------------------------------------------------------------------------- */
 
 const HOST_TAG = 'vocabuild-root';
-const HISTORY_HOST_TAG = 'vocabuild-history-root';
 const MOUNTED_FLAG = '__vocabuildContentScriptMounted__';
 const DEDUPE_WINDOW_MS = 900;
 
@@ -419,12 +417,7 @@ interface ActiveCard extends ShadowMount {
   signature: string;
 }
 
-interface ActiveHistoryDrawer extends ShadowMount {
-  handleEscape: (() => boolean) | null;
-}
-
 let activeCard: ActiveCard | null = null;
-let activeHistory: ActiveHistoryDrawer | null = null;
 let lastShownAt = 0;
 let listenersBound = false;
 let lookupEnabled = true;
@@ -556,45 +549,6 @@ function closeActiveCard(): void {
   unmountShadowMount(card);
 }
 
-function closeHistoryDrawer(): void {
-  const drawer = activeHistory;
-  if (!drawer) return;
-  activeHistory = null;
-  unmountShadowMount(drawer);
-}
-
-function closeAllOverlays(): void {
-  closeActiveCard();
-  closeHistoryDrawer();
-}
-
-export function openHistoryDrawer(): void {
-  closeActiveCard();
-  if (activeHistory) return;
-
-  const { host, root, emotionCache } = createShadowMount(
-    HISTORY_HOST_TAG,
-    'data-vocabuild-history-root',
-    'vocabuild-history',
-  );
-
-  const drawerState: ActiveHistoryDrawer = { host, root, handleEscape: null };
-  activeHistory = drawerState;
-
-  root.render(
-    <CacheProvider value={emotionCache}>
-      <AppThemeProvider>
-        <HistoryOverlay
-          onClose={closeHistoryDrawer}
-          registerEscapeHandler={(handler) => {
-            drawerState.handleEscape = handler;
-          }}
-        />
-      </AppThemeProvider>
-    </CacheProvider>,
-  );
-}
-
 function showCard(info: SelectionInfo, range: Range): void {
   const signature = `${info.word}\u0000${info.sentence}`;
   const now = Date.now();
@@ -609,7 +563,6 @@ function showCard(info: SelectionInfo, range: Range): void {
     return;
   }
 
-  closeHistoryDrawer();
   closeActiveCard();
 
   const { host, root, emotionCache } = createShadowMount(
@@ -640,7 +593,6 @@ function showCard(info: SelectionInfo, range: Range): void {
 function isEventInsideOverlay(event: Event): boolean {
   const path = event.composedPath();
   if (activeCard && path.includes(activeCard.host)) return true;
-  if (activeHistory && path.includes(activeHistory.host)) return true;
   return false;
 }
 
@@ -662,9 +614,6 @@ function handlePointerDown(event: PointerEvent): void {
   if (activeCard && !path.includes(activeCard.host)) {
     closeActiveCard();
   }
-  if (activeHistory && !path.includes(activeHistory.host)) {
-    closeHistoryDrawer();
-  }
 }
 
 function handleMouseUp(event: MouseEvent): void {
@@ -678,11 +627,6 @@ function handleKeyDown(event: KeyboardEvent): void {
   if (activeCard) {
     closeActiveCard();
   }
-  if (activeHistory) {
-    if (!activeHistory.handleEscape?.()) {
-      closeHistoryDrawer();
-    }
-  }
 }
 
 function bindPageListeners(): void {
@@ -693,7 +637,7 @@ function bindPageListeners(): void {
   document.addEventListener('mouseup', handleMouseUp, true);
   document.addEventListener('keydown', handleKeyDown, true);
 
-  window.addEventListener('pagehide', closeAllOverlays);
+  window.addEventListener('pagehide', closeActiveCard);
 
   chrome.storage.onChanged.addListener((changes, areaName) => {
     if (areaName === 'local' && changes['vocabuild:settings']) {
@@ -718,7 +662,7 @@ export function mountContentScript(): void {
   globalWindow[MOUNTED_FLAG] = true;
 
   // Remove stale hosts left behind by an earlier hot reload/injection.
-  document.querySelectorAll(`${HOST_TAG}, ${HISTORY_HOST_TAG}`).forEach((node) => node.remove());
+  document.querySelectorAll(HOST_TAG).forEach((node) => node.remove());
 
   void ensureEnabledState();
   bindPageListeners();

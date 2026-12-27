@@ -500,6 +500,9 @@ describe('clear and reset behavior', () => {
 
     it('resetAllLearningData clears every learning record and prevents stale backfill', async () => {
         await seedLearningData();
+        localStorageMock.setItem('vocabuild:saved-reads', '[]');
+        localStorageMock.setItem('vocabuild:saved-read-draft', '{}');
+        localStorageMock.setItem('vocabuild:practice-pilot-stats', '{}');
 
         await context.storage.resetAllLearningData();
 
@@ -510,6 +513,9 @@ describe('clear and reset behavior', () => {
         expect(
             localStorageMock.getItem('vocabuild:exercise-attempts'),
         ).toBeNull();
+        expect(localStorageMock.getItem('vocabuild:saved-reads')).toBeNull();
+        expect(localStorageMock.getItem('vocabuild:saved-read-draft')).toBeNull();
+        expect(localStorageMock.getItem('vocabuild:practice-pilot-stats')).toBeNull();
         expect(
             (await context.db.meta.get(context.history.BACKFILL_MARKER))?.value,
         ).toBe(true);

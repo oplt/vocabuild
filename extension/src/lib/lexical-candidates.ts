@@ -1,3 +1,5 @@
+import { MAX_DICTIONARY_DEFINITION_CHARS, boundText } from './text-bound';
+
 /**
  * Stable, application-generated lexical evidence identities.
  *
@@ -80,6 +82,10 @@ export function buildCandidates(
   });
 
   const add = (language: string, partOfSpeech: string, definition: string): void => {
+    const boundedDefinition = boundText(definition, unit, MAX_DICTIONARY_DEFINITION_CHARS);
+    // Never send a truncated definition that could hide negation or a sense
+    // qualifier. A complete relevant sentence is safe to retain instead.
+    if (!boundedDefinition) return;
     const id = stableCandidateId({ sourceLanguage: language, unit, partOfSpeech, definition });
     if (seen.has(id)) return;
     seen.add(id);
@@ -89,7 +95,7 @@ export function buildCandidates(
       lemma: unit,
       unit,
       partOfSpeech,
-      definition,
+      definition: boundedDefinition,
       definitionLanguage: 'en',
       source: 'wiktionary',
     });

@@ -19,6 +19,7 @@ import {
   EXERCISE_TYPES,
   answerMatches,
   collectEncounteredWords,
+  findTermMatch,
   generateExercises,
   getLanguageDisplayName,
   normalizeAnswer,
@@ -913,6 +914,245 @@ function SessionSummary({
   )
 }
 
+function normalizeLangBase(lang?: string): string {
+  return (lang ?? '').trim().toLowerCase().split('-')[0] ?? ''
+}
+
+function selectUseThreeWordsPool(words: Word[], targetLanguage: string): Word[] {
+  const targetBase = normalizeLangBase(targetLanguage)
+  const matching = targetBase
+    ? words.filter((word) => normalizeLangBase(word.language) === targetBase)
+    : words
+  const source = matching.length > 0 ? matching : words.filter((word) => !word.language)
+  return [...source].sort((a, b) => {
+    const aMastered = a.status === 'mastered' ? 1 : 0
+    const bMastered = b.status === 'mastered' ? 1 : 0
+    if (aMastered !== bMastered) return aMastered - bMastered
+    const aDue = a.dueInDays <= 0 ? 0 : 1
+    const bDue = b.dueInDays <= 0 ? 0 : 1
+    if (aDue !== bDue) return aDue - bDue
+    return a.strength - b.strength
+  })
+}
+
+function UseThreeWordsCard({
+  words,
+  targetLanguage,
+}: {
+  words: Word[]
+  targetLanguage: string
+}) {
+  const pool = useMemo(() => selectUseThreeWordsPool(words, targetLanguage), [words, targetLanguage])
+  const [roundOffset, setRoundOffset] = useState(0)
+  const targets = useMemo(() => {
+    if (pool.length === 0) return []
+    const count = Math.min(3, pool.length)
+    const start = roundOffset % pool.length
+    const selected: Word[] = []
+    for (let i = 0; i < count; i += 1) {
+      const candidate = pool[(start + i) % pool.length]
+      if (candidate) selected.push(candidate)
+    }
+    return selected
+  }, [pool, roundOffset])
+
+  const [sentences, setSentences] = useState<Record<string, string>>({})
+  const [checkedIds, setCheckedIds] = useState<Record<string, boolean>>({})
+  const [feedbackById, setFeedbackById] = useState<Record<string, WritingFeedback>>({})
+  const [loadingId, setLoadingId] = useState<string | null>(null)
+  const [errorById, setErrorById] = useState<Record<string, string>>({})
+
+  const languageLabel = getLanguageDisplayName(targetLanguage)
+  const canRotate = pool.length > 3
+
+  const resetRound = () => {
+    setRoundOffset((prev) => (prev + 3) % Math.max(1, pool.length))
+    setSentences({})
+    setCheckedIds({})
+    setFeedbackById({})
+    setLoadingId(null)
+    setErrorById({})
+  }
+
+  const checkAllLocal = () => {
+    const nextChecked: Record<string, boolean> = {}
+    for (const word of targets) {
+      nextChecked[word.id] = true
+    }
+    setCheckedIds(nextChecked)
+  }
+
+  const requestFeedback = async (word: Word) => {
+    const sentence = (sentences[word.id] ?? '').trim()
+    if (!sentence || loadingId !== null) return
+    setLoadingId(word.id)
+    setErrorById((prev) => {
+      const next = { ...prev }
+      delete next[word.id]
+      return next
+    })
+    setCheckedIds((prev) => ({ ...prev, [word.id]: true }))
+    try {
+      const result = await evaluateWriting({
+        sentence,
+        term: word.term,
+        meaning: word.translation,
+        language: word.language ?? targetLanguage,
+        senseId: word.senseId,
+      })
+      setFeedbackById((prev) => ({ ...prev, [word.id]: result }))
+    } catch {
+      setErrorById((prev) => ({
+        ...prev,
+        [word.id]: 'Could not evaluate this sentence. Please try again.',
+      }))
+    } finally {
+      setLoadingId(null)
+    }
+  }
+
+  const matchedCount = targets.filter(
+    (word) => findTermMatch(sentences[word.id] ?? '', word.term) !== null,
+  ).length
+  const anyChecked = targets.some((word) => checkedIds[word.id])
+
+  return (
+    <Panel
+      title="Use 3 words"
+      action={
+        targets.length > 0 ? (
+          <Button type="button" variant="outline" size="sm" onClick={resetRound} disabled={loadingId !== null}>
+            <RotateCcw className="size-3.5" aria-hidden="true" />
+            {canRotate ? 'New 3 words' : 'Reset'}
+          </Button>
+        ) : undefined
+      }
+      className="mb-6"
+    >
+      {targets.length === 0 ? (
+        <p className="text-sm text-muted-foreground">
+          Add words in {languageLabel} to practise writing short sentences here.
+        </p>
+      ) : (
+        <div className="space-y-4">
+          <p className="text-xs leading-relaxed text-muted-foreground">
+            Write one short sentence per target word in {languageLabel}. Word checks run locally.
+            Select <strong>Get AI feedback</strong> on any sentence for an optional AI check (one request per click).
+          </p>
+          <div className="space-y-4">
+            {targets.map((word) => {
+              const sentence = sentences[word.id] ?? ''
+              const trimmed = sentence.trim()
+              const matched = findTermMatch(sentence, word.term) !== null
+              const isChecked = Boolean(checkedIds[word.id])
+              const feedback = feedbackById[word.id]
+              const rowError = errorById[word.id]
+              const inputId = `use-word-${word.id}`
+              return (
+                <div key={word.id} className="rounded-lg border bg-secondary/20 p-3">
+                  <div className="flex flex-wrap items-baseline justify-between gap-2">
+                    <label htmlFor={inputId} className="text-sm font-semibold">
+                      {word.term}{' '}
+                      <span className="font-normal text-muted-foreground">({word.translation})</span>
+                    </label>
+                    {isChecked && (
+                      <span
+                        className={cn(
+                          'text-xs font-medium',
+                          matched ? 'text-mastered' : 'text-destructive',
+                        )}
+                      >
+                        {matched ? 'Target word found' : 'Target word missing'}
+                      </span>
+                    )}
+                  </div>
+                  <div className="mt-2 flex flex-col gap-2 sm:flex-row">
+                    <input
+                      id={inputId}
+                      type="text"
+                      value={sentence}
+                      onChange={(event) => {
+                        const value = event.target.value
+                        setSentences((prev) => ({ ...prev, [word.id]: value }))
+                        setFeedbackById((prev) => {
+                          if (!(word.id in prev)) return prev
+                          const next = { ...prev }
+                          delete next[word.id]
+                          return next
+                        })
+                        setErrorById((prev) => {
+                          if (!(word.id in prev)) return prev
+                          const next = { ...prev }
+                          delete next[word.id]
+                          return next
+                        })
+                      }}
+                      placeholder={`Write a sentence using "${word.term}"…`}
+                      className={cn(fieldClass, 'flex-1 bg-background')}
+                    />
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      disabled={!trimmed || loadingId !== null}
+                      onClick={() => void requestFeedback(word)}
+                    >
+                      <Sparkles className="size-3.5" aria-hidden="true" />
+                      {loadingId === word.id ? 'Checking…' : 'Get AI feedback'}
+                    </Button>
+                  </div>
+                  {rowError && (
+                    <p role="alert" className="mt-2 text-xs text-destructive">
+                      {rowError}
+                    </p>
+                  )}
+                  {feedback && (
+                    <div className="mt-3 space-y-1.5 rounded-md border bg-background p-3 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className={cn('font-medium', VERDICT_STYLES[feedback.verdict])}>
+                          {VERDICT_LABELS[feedback.verdict]}
+                        </span>
+                        <span className="rounded bg-secondary px-2 py-0.5 text-muted-foreground">
+                          {feedback.source === 'ai' ? 'AI feedback' : 'Local check'}
+                        </span>
+                      </div>
+                      <p className="text-sm">{feedback.feedback}</p>
+                      {feedback.correctedSentence.trim() !== trimmed && (
+                        <p>
+                          <span className="font-medium">Suggested:</span> {feedback.correctedSentence}
+                        </p>
+                      )}
+                      {feedback.suggestions.length > 0 && (
+                        <ul className="list-disc space-y-0.5 pl-4 text-muted-foreground">
+                          {feedback.suggestions.map((suggestion) => (
+                            <li key={suggestion}>{suggestion}</li>
+                          ))}
+                        </ul>
+                      )}
+                      {feedback.note && <p className="text-muted-foreground">{feedback.note}</p>}
+                    </div>
+                  )}
+                </div>
+              )
+            })}
+          </div>
+          <div className="flex flex-wrap items-center gap-3">
+            <Button type="button" onClick={checkAllLocal}>
+              Check sentences
+            </Button>
+            {anyChecked && (
+              <p role="status" className="text-xs text-muted-foreground">
+                Local word check: {matchedCount} of {targets.length} target{' '}
+                {targets.length === 1 ? 'word' : 'words'} found.
+              </p>
+            )}
+          </div>
+        </div>
+      )}
+    </Panel>
+  )
+}
+
 export function ExercisesPage({
   words,
   targetLanguage,
@@ -1007,7 +1247,8 @@ export function ExercisesPage({
 
   return (
     <div>
-      <PageHeader title="Exercises" description="Practise the words you looked up while browsing." />
+      <PageHeader title="Use words" description="Write short sentences with your target words or practise recent lookups." />
+      <UseThreeWordsCard key={normalizeLangBase(targetLanguage)} words={words} targetLanguage={targetLanguage} />
       {historyLoading ? (
         <p role="status" className="text-sm text-muted-foreground">
           Loading your exercise words…

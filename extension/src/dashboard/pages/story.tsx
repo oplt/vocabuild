@@ -9,16 +9,22 @@ import {
 } from '@/lib/fsrs'
 import {
   DAILY_STORIES_STORAGE_KEY,
+  DEFAULT_STORY_TOPIC,
+  STORY_TOPICS,
   generateDailyStory,
+  generateStoryExercises,
+  hasCurrentStoryExercises,
   getLocalDateKey,
   getStorySelectionKey,
   getStoryStorageKey,
   selectDueVocabulary,
   type GeneratedStory,
+  type StoryTopic,
 } from '@/lib/story-generator'
 import { cn } from '@/lib/utils'
 import type { Word } from '@/lib/vocab-data'
 import { providerCacheIdentity, resolveAIProviderConfig } from '@/lib/ai-policy'
+import { aiMetrics } from '@/lib/ai-metrics'
 import { DEFAULT_UNIFIED_SETTINGS, type UnifiedSettings } from '@/lib/settings-repository'
 import { PageHeader, Panel, StatusBadge } from '../primitives'
 
@@ -48,6 +54,24 @@ function speakText(text: string, lang?: string) {
 }
 
 const STORY_RETENTION_MS = 30 * 24 * 60 * 60 * 1000
+
+const STORY_TOPIC_LABELS: Record<StoryTopic, string> = {
+  surprise: 'Surprise me',
+  everyday: 'Everyday life',
+  interview: 'Job interview',
+  sport: 'Sport',
+  technology: 'Technology',
+  travel: 'Travel',
+};
+
+function languageCode(value: string): string {
+  return value.trim().toLowerCase().split('-')[0] ?? '';
+}
+
+function storyKeyMatches(key: string, story: GeneratedStory): boolean {
+  const base = `${story.dateKey}:${languageCode(story.targetLanguage)}:${(story.level || 'B1').toUpperCase()}`
+  return key === story.dateKey || key.includes(base)
+}
 
 function storyGeneratedAtTime(story: GeneratedStory): number {
   const value = typeof story.generatedAt === 'string'
@@ -98,15 +122,21 @@ export function StoryPage({
   )
   const exerciseStartRef = useRef(Date.now())
   const [generating, setGenerating] = useState(false)
+  const [practicing, setPracticing] = useState(false)
   const [autoGenerate, setAutoGenerate] = useExtensionStorage('story-auto-generate', false)
+  const [storedTopic, setStoredTopic] = useExtensionStorage<StoryTopic>('story-topic', DEFAULT_STORY_TOPIC)
+  const topic = STORY_TOPICS.includes(storedTopic) ? storedTopic : DEFAULT_STORY_TOPIC
   const requestedKey = useRef<string | null>(null)
   const generationLock = useRef(false)
+  const practiceLock = useRef<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [selectedWord, setSelectedWord] = useState<Word | null>(null)
   const [answers, setAnswers] = useState<Record<string, number>>({})
   const [submitted, setSubmitted] = useState(false)
 
-  const duePool = selectDueVocabulary(words, 15, 30, targetLanguage)
+  const duePool = selectDueVocabulary(words, 6, 10, targetLanguage)
+  const extendedPool = selectDueVocabulary(words, 15, 30, targetLanguage)
+  const hasExtendedPool = extendedPool.length > duePool.length
   const selectionKey = getStorySelectionKey(duePool)
   const activeSettings = settings ?? DEFAULT_UNIFIED_SETTINGS
   let providerIdentity: string
@@ -115,23 +145,47 @@ export function StoryPage({
   } catch {
     providerIdentity = JSON.stringify(['unsupported', activeSettings.aiProvider, activeSettings.aiModel, activeSettings.providerBaseUrl])
   }
-  const storageKey = getStoryStorageKey(todayKey, targetLanguage, level, selectionKey, providerIdentity)
-  const legacyStory = stories[todayKey]
-  const story = stories[storageKey] ?? (legacyStory &&
-    legacyStory.selectionKey === selectionKey &&
-    getStoryStorageKey(legacyStory.dateKey, legacyStory.targetLanguage, legacyStory.level, legacyStory.selectionKey, legacyStory.providerIdentity) === storageKey
-      ? legacyStory : undefined)
+  const storageKey = getStoryStorageKey(todayKey, targetLanguage, level, selectionKey, providerIdentity, topic)
+  const dailyEntry = useMemo(() => {
+    const providerMatches = (candidate: GeneratedStory, key: string) => {
+      if (candidate.providerIdentity) return candidate.providerIdentity === providerIdentity;
+      if (candidate.source === 'offline') return true;
+      // Date-only entries predate provider identities and remain compatible
+      // daily artifacts. Composite keys carry the provider at index 3.
+      if (key === todayKey) return true;
+      try {
+        const parsed: unknown = JSON.parse(key);
+        return Array.isArray(parsed) && parsed[3] === providerIdentity;
+      } catch {
+        return false;
+      }
+    };
+    const matches = (candidate: GeneratedStory, key: string) =>
+      candidate.dateKey === todayKey &&
+      languageCode(candidate.targetLanguage) === languageCode(targetLanguage) &&
+      (candidate.level || 'B1').toUpperCase() === (level || 'B1').toUpperCase() &&
+      (candidate.topic ?? DEFAULT_STORY_TOPIC) === topic &&
+      providerMatches(candidate, key);
+    const direct = stories[storageKey]
+    if (direct && matches(direct, storageKey) && storyKeyMatches(storageKey, direct)) return [storageKey, direct] as const
+    return Object.entries(stories)
+      .filter(([key, candidate]) => matches(candidate, key) && storyKeyMatches(key, candidate))
+      .sort((a, b) => storyGeneratedAtTime(b[1]) - storyGeneratedAtTime(a[1]))[0]
+  }, [stories, storageKey, todayKey, targetLanguage, level, providerIdentity, topic])
+  const story = dailyEntry?.[1]
+  const activeStoryKey = dailyEntry?.[0] ?? storageKey
 
   useEffect(() => {
     setAnswers({})
     setSubmitted(false)
     setSelectedWord(null)
     exerciseStartRef.current = Date.now()
-  }, [story?.id, storageKey])
+  }, [story?.id, activeStoryKey])
 
-  const handleGenerate = async () => {
+  const handleGenerate = async (extended = false) => {
     if (generationLock.current || storiesLoading || !duePool.length) return
     generationLock.current = true
+    if (story) aiMetrics.recordStoryRegeneration()
     setGenerating(true)
     setError(null)
     setAnswers({})
@@ -142,15 +196,16 @@ export function StoryPage({
         targetLanguage,
         preferredLevel: level,
         allowOfflineFallback: false,
+        topic,
+        includeMoreWords: extended,
       })
       await setStories((prev) => {
-        const key = getStoryStorageKey(next.dateKey, next.targetLanguage, next.level, next.selectionKey ?? selectionKey, next.providerIdentity ?? providerIdentity)
+        const key = getStoryStorageKey(next.dateKey, next.targetLanguage, next.level, next.selectionKey ?? selectionKey, next.providerIdentity ?? providerIdentity, next.topic ?? topic)
         const entries = Object.entries({ ...normalizeStories(prev), [key]: next })
           .sort((a, b) => storyGeneratedAtTime(b[1]) - storyGeneratedAtTime(a[1]))
           .slice(0, 90)
         return Object.fromEntries(entries)
       })
-      exerciseStartRef.current = Date.now()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not generate daily story.')
     } finally {
@@ -165,6 +220,31 @@ export function StoryPage({
     void handleGenerate()
   }, [autoGenerate, storiesLoading, story, generating, duePool.length, storageKey])
 
+  const handlePractice = async () => {
+    if (!story || practiceLock.current) return
+    const storyId = story.id
+    const storyKey = activeStoryKey
+    practiceLock.current = storyId
+    setPracticing(true)
+    setError(null)
+    setAnswers({})
+    setSubmitted(false)
+    try {
+      const updated = await generateStoryExercises(story)
+      await setStories((prev) => {
+        const current = prev?.[storyKey]
+        if (!current || current.id !== storyId) return prev
+        return { ...prev, [storyKey]: updated }
+      })
+      exerciseStartRef.current = Date.now()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not generate story questions.')
+    } finally {
+      practiceLock.current = null
+      setPracticing(false)
+    }
+  }
+
   const wordIndex = useMemo(() => {
     const index = new Map<string, Word>()
     const targets = new Set((story?.targetWords ?? []).map(t => t.trim().toLowerCase()))
@@ -177,6 +257,7 @@ export function StoryPage({
     return index
   }, [words, story])
   const findWordForToken = (token: string) => wordIndex.get(normalizeToken(token))
+  const hasCurrentExercises = story ? hasCurrentStoryExercises(story) : false
 
   const correctCount = story
     ? story.exercises.filter((ex) => answers[ex.id] === ex.answerIndex).length
@@ -186,18 +267,49 @@ export function StoryPage({
     <div className="flex flex-col gap-4">
       <PageHeader
         title="Daily Story"
-        description="A personalized graded story weaving 15–30 due words into context with comprehension and grammar exercises."
+        description="A personalized graded story with a focused set of due words. Practice questions are generated on demand."
       >
-        <Button onClick={() => void handleGenerate()} disabled={generating || storiesLoading || duePool.length === 0}>
-          {story ? <RefreshCw className={cn('size-4', generating && 'animate-spin')} aria-hidden="true" /> : <Sparkles className="size-4" aria-hidden="true" />}
-          {generating ? 'Generating…' : story ? 'Regenerate story' : 'Generate daily story'}
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          <Button onClick={() => void handleGenerate()} disabled={generating || practicing || storiesLoading || duePool.length === 0}>
+            {story ? <RefreshCw className={cn('size-4', generating && 'animate-spin')} aria-hidden="true" /> : <Sparkles className="size-4" aria-hidden="true" />}
+            {generating ? 'Generating…' : story ? 'Regenerate story' : 'Generate daily story'}
+          </Button>
+          <Button variant="secondary" onClick={() => void handleGenerate(true)} disabled={generating || practicing || storiesLoading || duePool.length === 0 || !hasExtendedPool}>
+            Include more words
+          </Button>
+        </div>
       </PageHeader>
 
-      <label className="flex items-center gap-2 text-sm">
-        <input type="checkbox" checked={autoGenerate} onChange={e => void setAutoGenerate(e.target.checked)} />
-        Automatically generate a daily story when I open this page (uses AI credits)
-      </label>
+      <div className="flex flex-wrap items-end gap-4">
+        <div className="flex flex-col gap-1">
+          <label htmlFor="story-topic" className="text-sm font-medium">Story setting</label>
+          <select
+            id="story-topic"
+            value={topic}
+            onChange={e => {
+              setError(null)
+              void setStoredTopic(e.target.value as StoryTopic)
+            }}
+            className="rounded-md border bg-background px-3 py-2 text-sm"
+          >
+            {STORY_TOPICS.map(value => (
+              <option key={value} value={value}>{STORY_TOPIC_LABELS[value]}</option>
+            ))}
+          </select>
+        </div>
+        <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={autoGenerate} onChange={e => void setAutoGenerate(e.target.checked)} />
+          Automatically generate a daily story when I open this page (uses AI credits)
+        </label>
+      </div>
+      <p className="text-xs text-muted-foreground">
+        Approximate credit use: one story request, plus at most one repair. Practice questions are generated separately.
+      </p>
+      <p className="text-xs text-muted-foreground">
+        {hasExtendedPool
+          ? `Extended set (${extendedPool.length} words): ${extendedPool.map((word) => word.term).join(', ')}`
+          : 'No additional words are available for a longer story.'}
+      </p>
 
       {error && (
         <div role="alert" className="rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive">
@@ -208,8 +320,8 @@ export function StoryPage({
       {!storiesLoading && !story && (
         <Panel title="Ready for today's story">
           <p className="mb-3 text-sm leading-relaxed text-muted-foreground">
-            We selected <strong>{duePool.length}</strong> review words from your deck at CEFR level <strong>{level}</strong>.
-            Generate a coherent story to practice vocabulary retention, reading comprehension, and grammar together.
+            Setting: <strong>{STORY_TOPIC_LABELS[topic]}</strong>. We selected <strong>{duePool.length}</strong> review words from your deck at CEFR level <strong>{level}</strong>.
+            Generate a focused story; omitted words become your next practice set.
           </p>
           <div className="mb-4 flex flex-wrap gap-1.5">
             {duePool.map((w) => (
@@ -218,16 +330,24 @@ export function StoryPage({
               </span>
             ))}
           </div>
-          <Button onClick={() => void handleGenerate()} disabled={generating || storiesLoading || duePool.length === 0}>
-            <Sparkles className="size-4" aria-hidden="true" />
-            {generating ? 'Generating…' : 'Generate daily story'}
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Button onClick={() => void handleGenerate()} disabled={generating || practicing || storiesLoading || duePool.length === 0}>
+              <Sparkles className="size-4" aria-hidden="true" />
+              {generating ? 'Generating…' : 'Generate daily story'}
+            </Button>
+            <Button variant="secondary" onClick={() => void handleGenerate(true)} disabled={generating || practicing || storiesLoading || duePool.length === 0 || !hasExtendedPool}>
+              Include more words
+            </Button>
+          </div>
         </Panel>
       )}
 
       {story && (
         <>
           <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+            <span className="rounded-md border bg-card px-2 py-1 font-medium text-foreground">
+              {STORY_TOPIC_LABELS[story.topic ?? DEFAULT_STORY_TOPIC]}
+            </span>
             <span className="rounded-md border bg-card px-2 py-1 font-medium text-foreground">
               Level {story.level}
             </span>
@@ -241,7 +361,7 @@ export function StoryPage({
 
           {story.missingWords.length > 0 && (
             <p role="status" className="text-sm text-muted-foreground">
-              Some target words are missing. Regenerate or review them separately.
+              Next practice set: {story.missingWords.join(', ')}.
             </p>
           )}
 
@@ -336,9 +456,20 @@ export function StoryPage({
             </aside>
           </div>
 
+          {!hasCurrentExercises && (
+            <Panel title="Practice this story">
+              <p className="mb-3 text-sm text-muted-foreground">
+                Generate two comprehension questions for this exact story only when you are ready.
+              </p>
+              <Button onClick={() => void handlePractice()} disabled={practicing || generating}>
+                {practicing ? 'Generating questions…' : 'Practice this story'}
+              </Button>
+            </Panel>
+          )}
+
           {story.exercises.length > 0 && (
             <Panel
-              title="Comprehension & grammar exercises"
+              title={hasCurrentExercises ? 'Comprehension practice' : 'Legacy practice'}
               action={
                 submitted ? (
                   <span className="font-mono text-xs font-semibold text-primary">
@@ -347,6 +478,11 @@ export function StoryPage({
                 ) : null
               }
             >
+              {!hasCurrentExercises && (
+                <p className="mb-3 text-sm text-muted-foreground">
+                  This older question set is retained for compatibility. Generate the new two-question set when ready.
+                </p>
+              )}
               <div className="flex flex-col gap-5">
                 {story.exercises.map((ex, idx) => {
                   const chosen = answers[ex.id]
@@ -387,7 +523,7 @@ export function StoryPage({
                           )
                         })}
                       </div>
-                      {submitted && (
+                      {submitted && ex.explanation && (
                         <p className="text-xs leading-relaxed text-muted-foreground">{ex.explanation}</p>
                       )}
                     </div>
@@ -414,6 +550,7 @@ export function StoryPage({
                           console.warn('[Vocabuild] Could not save exercise attempts.', error)
                         })
                         setSubmitted(true)
+                        aiMetrics.recordStoryExerciseSubmission()
                       }}
                       disabled={Object.keys(answers).length < story.exercises.length}
                     >

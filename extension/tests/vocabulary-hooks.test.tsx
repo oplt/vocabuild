@@ -349,7 +349,7 @@ describe('AppShell vocabulary error transition', () => {
 
         await screen.findByRole(
             'heading',
-            {name: 'Reader'},
+            {name: 'Saved Reads'},
             WAIT_OPTIONS,
         )
 

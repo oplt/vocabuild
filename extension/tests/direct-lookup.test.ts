@@ -275,6 +275,36 @@ describe('lookupDirect dictionary evidence and Google fallback', () => {
     }
   });
 
+  it('bounds direct provider text to complete relevant sentences', async () => {
+    seedKeys('gsk_test', '');
+    const relevant = 'This is not a river bank.';
+    const longSentence = `${'Filler. '.repeat(400)}${relevant} More detail.`;
+    const longContext = `${'Context filler. '.repeat(400)}${relevant} Extra detail.`;
+    fetchMock.mockImplementation(async (input) => {
+      if (String(input).includes('wiktionary')) return makeResponse(404, {});
+      return makeGroqResponse(makeGroqPayload({
+        lemma: 'bank',
+        unit: 'bank',
+        part_of_speech: 'noun',
+        definition: 'river bank',
+        equivalents: ['river bank'],
+        candidate_id: null,
+      }));
+    });
+
+    const result = await direct.lookupDirect({
+      word: 'bank',
+      sentence: longSentence,
+      context: longContext,
+      target_lang: 'en',
+    });
+
+    expect(result.ok).toBe(true);
+    const body = groqCallBody();
+    expect(body.sentence).toBe(relevant);
+    expect(body.context).toBe(relevant);
+  });
+
   it('maps Groq errors to structured failures', async () => {
     seedKeys();
     fetchMock
