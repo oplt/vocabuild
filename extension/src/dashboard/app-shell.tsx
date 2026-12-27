@@ -6,6 +6,7 @@ import {
   ChartLine,
   CircleUserRound,
   Dumbbell,
+  History,
   Layers,
   LayoutGrid,
   NotebookTabs,
@@ -63,6 +64,12 @@ const ReaderPage = lazy(() =>
     default: module.ReaderPage,
   })),
 );
+
+const HistoryPage = lazy(() =>
+  import('./pages/history').then((module) => ({
+    default: module.HistoryPage,
+  })),
+);
 import { SettingsPage, languageLabels } from './pages/settings'
 import {
   DEFAULT_UNIFIED_SETTINGS,
@@ -78,6 +85,7 @@ import { useVocabulary } from '@/hooks/use-vocabulary'
 
 export type PageId =
   | 'overview'
+  | 'history'
   | 'vocabulary'
   | 'review'
   | 'exercises'
@@ -89,6 +97,7 @@ export type PageId =
 
 const nav: { id: PageId; label: string; icon: typeof LayoutGrid }[] = [
   { id: 'overview', label: 'Overview', icon: LayoutGrid },
+  { id: 'history', label: 'Lookup history', icon: History },
   { id: 'vocabulary', label: 'Vocabulary', icon: NotebookTabs },
   { id: 'review', label: 'Review', icon: Layers },
   { id: 'exercises', label: 'Exercises', icon: Dumbbell },
@@ -327,6 +336,7 @@ export function AppShell() {
                 onNavigate={setPage}
               />
             )}
+            {!loading && page === 'history' && <HistoryPage />}
             {!loading && page === 'vocabulary' && (
               <VocabularyPage onUpdate={updateWord} onAdd={addWord} onRemove={removeWord} />
             )}

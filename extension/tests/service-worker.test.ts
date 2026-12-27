@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
     checkHealth: vi.fn(),
     getKeys: vi.fn(),
     lookupDirect: vi.fn(),
+    testGroqConnection: vi.fn(),
     recordHistory: vi.fn(),
 }))
 
@@ -46,6 +47,7 @@ vi.mock('../src/lib/api', async (importOriginal) => {
 vi.mock('../src/lib/direct', () => ({
     getKeys: mocks.getKeys,
     lookupDirect: mocks.lookupDirect,
+    testGroqConnection: mocks.testGroqConnection,
 }))
 
 vi.mock('../src/lib/history', async (importOriginal) => {
@@ -188,32 +190,27 @@ describe('service-worker messages', () => {
         await expect(sendMessage({type: 'GET_STATS'})).resolves.toEqual({ok: false})
     })
 
-    it('tests the configured backend health endpoint', async () => {
-        const health = {ok: true as const, status: 'ok', model: 'test-model'}
-        mocks.loadUnifiedSettings.mockResolvedValue({
-            dailyGoal: 2,
-            translationLanguage: 'en',
-            apiBaseUrl: 'https://backend.example/api',
-            enabled: true,
-        })
-        mocks.checkHealth.mockResolvedValue(health)
+    it('tests the Groq API key directly', async () => {
+        const result = {ok: true as const, status: 'ok', groq_configured: true}
+        mocks.testGroqConnection.mockResolvedValue(result)
         await import('../src/background/serviceWorker')
 
-        await expect(sendMessage({type: 'TEST_CONNECTION'})).resolves.toEqual(health)
-        expect(mocks.checkHealth).toHaveBeenCalledWith('https://backend.example/api')
-        expect(mocks.getKeys).not.toHaveBeenCalled()
+        await expect(sendMessage({type: 'TEST_CONNECTION'})).resolves.toEqual(result)
+        expect(mocks.testGroqConnection).toHaveBeenCalled()
+        expect(mocks.checkHealth).not.toHaveBeenCalled()
     })
 
-    it('forwards backend health errors without trying Groq', async () => {
-        const healthError = {
+    it('forwards Groq connection errors', async () => {
+        const errorResult = {
             ok: false as const,
-            error: {code: 'backend_offline' as const, message: 'Backend is offline'},
+            error: {code: 'groq_auth_failed' as const, message: 'Groq rejected the API key'},
         }
-        mocks.checkHealth.mockResolvedValue(healthError)
+        mocks.testGroqConnection.mockResolvedValue(errorResult)
         await import('../src/background/serviceWorker')
 
-        await expect(sendMessage({type: 'TEST_CONNECTION'})).resolves.toEqual(healthError)
-        expect(mocks.getKeys).not.toHaveBeenCalled()
+        await expect(sendMessage({type: 'TEST_CONNECTION'})).resolves.toEqual(errorResult)
+        expect(mocks.testGroqConnection).toHaveBeenCalled()
+        expect(mocks.checkHealth).not.toHaveBeenCalled()
     })
 })
 

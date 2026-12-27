@@ -598,7 +598,7 @@ export function WordCard({
   const hasMoreExamples = moreExamples.length > 0;
 
   const footer = (
-    <Box sx={{ display: 'flex', gap: 1 }}>
+    <Box sx={{ display: 'flex', gap: 1, justifyContent: 'flex-end' }}>
       <Button
         type="button"
         variant="outlined"
@@ -618,12 +618,12 @@ export function WordCard({
         }
         sx={{
           flex: '0 0 auto',
-          minWidth: 128,
-          height: 44,
-          px: 2.25,
-          borderRadius: 999,
+          minWidth: 100,
+          height: 30,
+          px: 1.5,
+          borderRadius: 1,
           textTransform: 'none',
-          fontSize: '0.95rem',
+          fontSize: '0.75rem',
           fontWeight: 500,
           color: 'text.primary',
           borderColor: 'divider',

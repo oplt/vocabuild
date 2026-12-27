@@ -147,7 +147,7 @@ export interface HistoryEntry {
 
 export type OpenHistoryDrawerResponse =
   | { ok: true }
-  | { ok: false; error: LookupErrorPayload };
+  | { ok: false; error: LookupErrorPayload; fallback?: boolean };
 
 export interface VocabStatusMessage {
   type: 'VOCAB_STATUS';

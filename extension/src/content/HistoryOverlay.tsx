@@ -5,21 +5,30 @@ import {
   Divider,
   IconButton,
   List,
+  ListItem,
   ListItemButton,
   ListItemText,
   Typography,
 } from '@mui/material';
-import { History, Trash2, X } from 'lucide-react';
+import { BookmarkCheck, BookmarkPlus, History, Trash2, X } from 'lucide-react';
 
 import { WordCard, WordCardFrame } from '../components/WordCard';
+import { buildLookupIdentityKey, lookupResultToWord } from '../lib/word-identity';
 import {
   clearHistory,
   HISTORY_STORAGE_KEY,
   loadHistory,
   normalizeHistoryWordKey,
   parseHistoryEntries,
+  removeHistoryEntry,
 } from '../lib/history';
-import type { HistoryEntry } from '../lib/types';
+import type {
+  HistoryEntry,
+  VocabStatusMessage,
+  VocabStatusResponse,
+  VocabToggleMessage,
+  VocabToggleResponse,
+} from '../lib/types';
 
 const DRAWER_WIDTH = 300;
 const CARD_MAX_WIDTH = 360;
@@ -41,6 +50,8 @@ export function HistoryOverlay({
   const [entries, setEntries] = useState<HistoryEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [savedByKey, setSavedByKey] = useState<Record<string, boolean | null>>({});
+  const [savingKeys, setSavingKeys] = useState<Set<string>>(() => new Set());
   const [viewport, setViewport] = useState(() => ({
     width: window.innerWidth,
     height: window.innerHeight,
@@ -108,6 +119,72 @@ export function HistoryOverlay({
     await clearHistory();
     setEntries([]);
     setSelectedKey(null);
+  };
+
+  const handleRemove = async (entry: HistoryEntry) => {
+    const key = normalizeHistoryWordKey(entry.word);
+    try {
+      await removeHistoryEntry(entry.word);
+      setEntries((previous) =>
+        previous.filter((item) => normalizeHistoryWordKey(item.word) !== key),
+      );
+      setSelectedKey((previous) => (previous === key ? null : previous));
+    } catch (error) {
+      console.warn('[Vocabuild] Could not remove lookup history entry.', error);
+    }
+  };
+
+  const handleSave = async (entry: HistoryEntry) => {
+    if (!entry.result) return;
+    const key = normalizeHistoryWordKey(entry.word);
+    if (savedByKey[key] || savingKeys.has(key)) return;
+
+    setSavingKeys((previous) => new Set(previous).add(key));
+    const identityKey = buildLookupIdentityKey(entry.result, entry.targetLang);
+    const statusMessage: VocabStatusMessage = {
+      type: 'VOCAB_STATUS',
+      identityKey,
+    };
+    const message: VocabToggleMessage = {
+      type: 'VOCAB_TOGGLE',
+      identityKey,
+      word: lookupResultToWord(entry.result, entry.targetLang, 'Lookup history'),
+    };
+
+    try {
+      const status = (await chrome.runtime.sendMessage(statusMessage)) as
+        | VocabStatusResponse
+        | undefined;
+      if (!status?.ok) {
+        if (status) {
+          console.warn(`[Vocabuild] Could not read saved vocabulary status: ${status.error}`);
+        }
+        return;
+      }
+      if (status.saved) {
+        setSavedByKey((previous) => ({ ...previous, [key]: true }));
+        return;
+      }
+
+      const response = (await chrome.runtime.sendMessage(message)) as
+        | VocabToggleResponse
+        | undefined;
+      if (!response?.ok) {
+        if (response) {
+          console.warn(`[Vocabuild] Could not update saved vocabulary: ${response.error}`);
+        }
+        return;
+      }
+      setSavedByKey((previous) => ({ ...previous, [key]: response.saved }));
+    } catch (error) {
+      console.warn('[Vocabuild] Could not update saved vocabulary.', error);
+    } finally {
+      setSavingKeys((previous) => {
+        const next = new Set(previous);
+        next.delete(key);
+        return next;
+      });
+    }
   };
 
   const drawerWidth = Math.min(DRAWER_WIDTH, Math.max(240, viewport.width));
@@ -263,34 +340,80 @@ export function HistoryOverlay({
                 const key = normalizeHistoryWordKey(entry.word);
                 const selected = key === selectedKey;
                 return (
-                  <ListItemButton
+                  <ListItem
                     key={key}
-                    selected={selected}
-                    onClick={() => setSelectedKey(selected ? null : key)}
-                    sx={{
-                      px: 2,
-                      py: 1,
-                      borderBottom: '1px solid',
-                      borderColor: 'divider',
-                      '&.Mui-selected': {
-                        bgcolor: 'rgba(99, 102, 241, 0.10)',
-                        color: 'primary.dark',
-                      },
-                      '&.Mui-selected:hover': {
-                        bgcolor: 'rgba(99, 102, 241, 0.15)',
-                      },
-                    }}
+                    disablePadding
+                    secondaryAction={
+                      <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.25 }}>
+                        <IconButton
+                          type="button"
+                          size="small"
+                          aria-label={`Save ${entry.word}`}
+                          title={
+                            !entry.result
+                              ? 'No saved details available'
+                              : savedByKey[key]
+                                ? 'Saved'
+                                : 'Save word'
+                          }
+                          disabled={!entry.result || savedByKey[key] === true || savingKeys.has(key)}
+                          onClick={() => void handleSave(entry)}
+                          sx={{
+                            color: savedByKey[key] ? 'primary.main' : 'text.secondary',
+                            '&:hover': { color: 'text.primary', bgcolor: 'action.hover' },
+                          }}
+                        >
+                          {savedByKey[key] ? (
+                            <BookmarkCheck size={17} aria-hidden="true" />
+                          ) : (
+                            <BookmarkPlus size={17} aria-hidden="true" />
+                          )}
+                        </IconButton>
+                        <IconButton
+                          type="button"
+                          size="small"
+                          aria-label={`Delete ${entry.word} from history`}
+                          title="Remove from history"
+                          onClick={() => void handleRemove(entry)}
+                          sx={{
+                            color: 'text.secondary',
+                            '&:hover': { color: 'error.main', bgcolor: 'action.hover' },
+                          }}
+                        >
+                          <X size={17} aria-hidden="true" />
+                        </IconButton>
+                      </Box>
+                    }
                   >
-                    <ListItemText
-                      primary={entry.word}
-                      primaryTypographyProps={{
-                        lang: 'nl',
-                        variant: 'body2',
-                        fontWeight: selected ? 700 : 500,
-                        noWrap: true,
+                    <ListItemButton
+                      selected={selected}
+                      onClick={() => setSelectedKey(selected ? null : key)}
+                      sx={{
+                        px: 2,
+                        pr: 10,
+                        py: 1,
+                        borderBottom: '1px solid',
+                        borderColor: 'divider',
+                        '&.Mui-selected': {
+                          bgcolor: 'rgba(99, 102, 241, 0.10)',
+                          color: 'primary.dark',
+                        },
+                        '&.Mui-selected:hover': {
+                          bgcolor: 'rgba(99, 102, 241, 0.15)',
+                        },
                       }}
-                    />
-                  </ListItemButton>
+                    >
+                      <ListItemText
+                        primary={entry.word}
+                        primaryTypographyProps={{
+                          lang: 'nl',
+                          variant: 'body2',
+                          fontWeight: selected ? 700 : 500,
+                          noWrap: true,
+                        }}
+                      />
+                    </ListItemButton>
+                  </ListItem>
                 );
               })}
             </List>

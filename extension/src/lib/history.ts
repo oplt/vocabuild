@@ -152,6 +152,12 @@ export async function loadHistory(): Promise<HistoryEntry[]> {
 
 let writeQueue: Promise<void> = Promise.resolve();
 
+function enqueueHistoryWrite(task: () => Promise<void>): Promise<void> {
+  const nextTask = writeQueue.then(task);
+  writeQueue = nextTask.catch(() => {});
+  return nextTask;
+}
+
 /**
  * Records a successful lookup in history (newest first, case-insensitive
  * case-insensitive deduplication, capped at 1000 words).
@@ -164,7 +170,7 @@ export function recordHistory(
   const trimmedWord = word.trim();
   if (!trimmedWord) return Promise.resolve();
 
-  const nextTask = writeQueue.then(async () => {
+  return enqueueHistoryWrite(async () => {
     let current: HistoryEntry[];
     try {
       current = await readHistory(true);
@@ -187,16 +193,26 @@ export function recordHistory(
 
     await saveHistoryEntries(nextEntries);
   });
+}
 
-  writeQueue = nextTask.catch(() => {});
-  return nextTask;
+export function removeHistoryEntry(word: string): Promise<void> {
+  const key = normalizeHistoryWordKey(word);
+  return enqueueHistoryWrite(async () => {
+    const current = await readHistory(true);
+    const next = current.filter(
+      (entry) => normalizeHistoryWordKey(entry.word) !== key,
+    );
+    await chrome.storage.local.set({ [HISTORY_STORAGE_KEY]: next });
+  });
 }
 
 export async function clearHistory(): Promise<void> {
-  try {
-    // Store an empty array so previously cached entries are not re-imported.
-    await chrome.storage.local.set({ [HISTORY_STORAGE_KEY]: [] });
-  } catch (error) {
-    console.warn('[Vocabuild] Could not clear lookup history.', error);
-  }
+  await enqueueHistoryWrite(async () => {
+    try {
+      // Store an empty array so previously cached entries are not re-imported.
+      await chrome.storage.local.set({ [HISTORY_STORAGE_KEY]: [] });
+    } catch (error) {
+      console.warn('[Vocabuild] Could not clear lookup history.', error);
+    }
+  });
 }

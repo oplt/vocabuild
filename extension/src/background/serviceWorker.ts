@@ -1,5 +1,5 @@
-import { checkHealth, isLookupResult } from '../lib/api';
-import { lookupDirect } from '../lib/direct';
+import { isLookupResult } from '../lib/api';
+import { lookupDirect, testGroqConnection } from '../lib/direct';
 import { REVIEW_LOGS_STORAGE_KEY, type FSRSReviewLogEntry } from '../lib/fsrs';
 import { recordHistory } from '../lib/history';
 import { isTargetLang, loadSettings } from '../lib/settings';
@@ -276,8 +276,7 @@ async function handleLookup(message: Record<string, unknown>): Promise<LookupRes
 }
 
 async function handleTestConnection(): Promise<TestConnectionResponse> {
-  const settings = await loadSettings();
-  return checkHealth(settings.apiBaseUrl);
+  return testGroqConnection();
 }
 
 async function handleOpenHistoryDrawer(): Promise<OpenHistoryDrawerResponse> {
@@ -293,9 +292,21 @@ async function handleOpenHistoryDrawer(): Promise<OpenHistoryDrawerResponse> {
       };
     }
 
-    const response = (await chrome.tabs.sendMessage(tab.id, {
-      type: 'OPEN_HISTORY_DRAWER',
-    })) as OpenHistoryDrawerResponse | undefined;
+    let response: OpenHistoryDrawerResponse | undefined;
+    try {
+      response = (await chrome.tabs.sendMessage(tab.id, {
+        type: 'OPEN_HISTORY_DRAWER',
+      })) as OpenHistoryDrawerResponse | undefined;
+    } catch {
+      return {
+        ok: false,
+        fallback: true,
+        error: {
+          code: 'unknown',
+          message: 'This page does not allow the history drawer.',
+        },
+      };
+    }
 
     if (response?.ok) {
       return { ok: true };
@@ -310,13 +321,13 @@ async function handleOpenHistoryDrawer(): Promise<OpenHistoryDrawerResponse> {
         },
       }
     );
-  } catch {
+  } catch (error) {
+    console.warn('[Vocabuild] Could not reach the active tab for history.', error);
     return {
       ok: false,
       error: {
         code: 'unknown',
-        message:
-          'History drawer cannot open on this page. Try a regular web page or refresh the tab.',
+        message: 'Could not reach the active tab to open history.',
       },
     };
   }

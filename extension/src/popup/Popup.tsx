@@ -34,6 +34,7 @@ const PAGES = {
     review: 'dashboard.html?page=review',
     vocabulary: 'dashboard.html?page=vocabulary',
     dashboard: 'dashboard.html',
+    history: 'dashboard.html?page=history',
 } as const;
 
 type PopupStats = {
@@ -162,6 +163,10 @@ export function Popup() {
                 window.close();
                 return;
             }
+            if (response?.fallback) {
+                openPage(PAGES.history);
+                return;
+            }
             setResult({
                 ok: false,
                 error: response?.error ?? {
@@ -170,7 +175,7 @@ export function Popup() {
                 },
             });
         } catch {
-            showError('History drawer cannot open on this page. Try a regular web page or refresh the tab.');
+            showError('Could not open lookup history. Try again.');
         }
     };
 
@@ -313,8 +318,6 @@ export function Popup() {
                     </Button>
 
                     <Box component="nav" aria-label="Vocabuild pages" sx={{display: 'flex', flexDirection: 'column'}}>
-                        <NavRow icon={<BookOpen size={15}/>} label="My vocabulary"
-                                onClick={() => openPage(PAGES.vocabulary)}/>
                         <NavRow icon={<LineChart size={15}/>} label="Learning dashboard"
                                 onClick={() => openPage(PAGES.dashboard)}/>
                         <NavRow icon={<History size={15}/>} label="Recent lookups" onClick={() => void openHistory()}/>
