@@ -1,27 +1,34 @@
 """Vocabuild FastAPI backend.
 
-Run from the ``backend`` directory with:
+Run from the ``backend`` directory with (loopback-only default):
 
-    uvicorn main:app --reload --port 8000
+    uvicorn main:app --reload --host 127.0.0.1 --port 8000
 
-The module also supports ``uvicorn backend.main:app`` from the repository root.
+The module also supports ``uvicorn backend.main:app --host 127.0.0.1 --port 8000``
+from the repository root.
+
+Trust boundary: this optional backend is intended for loopback-only local use.
+CORS is not authentication. If you expose it beyond ``127.0.0.1``, set
+``BACKEND_API_KEY`` and put TLS, firewall rules, and rate limiting in front of it.
 """
 
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import logging
 import os
 import threading
 import time
-from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as FutureTimeout
+from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeout
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import TypeVar
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
 # Load backend/.env before reading configuration. Existing environment
@@ -39,9 +46,9 @@ try:  # Works with both ``uvicorn main:app`` and ``uvicorn backend.main:app``.
         Meaning,
         WordEntry,
     )
+    from .providers import ProviderError, close_providers, configured_provider
     from .services import dictionary, lookup_service
     from .services.lookup_cache import LookupCache
-    from .providers import ProviderError, close_providers, configured_provider
 except ImportError:  # pragma: no cover - exercised by ``uvicorn main:app``
     import log_events  # type: ignore[no-redef]
     from models import (  # type: ignore[no-redef]
@@ -53,9 +60,9 @@ except ImportError:  # pragma: no cover - exercised by ``uvicorn main:app``
         Meaning,
         WordEntry,
     )
+    from providers import ProviderError, close_providers, configured_provider  # type: ignore[no-redef]
     from services import dictionary, lookup_service  # type: ignore[no-redef]
     from services.lookup_cache import LookupCache  # type: ignore[no-redef]
-    from providers import ProviderError, close_providers, configured_provider  # type: ignore[no-redef]
 
 LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
 logging.basicConfig(
@@ -64,7 +71,11 @@ logging.basicConfig(
 )
 logger = logging.getLogger("vocabuild")
 
-LOOKUP_VERSIONS = json.loads((Path(__file__).resolve().parent.parent / "shared" / "lookup-version.json").read_text(encoding="utf-8"))
+LOOKUP_VERSIONS = json.loads(
+    (
+        Path(__file__).resolve().parent.parent / "shared" / "lookup-version.json"
+    ).read_text(encoding="utf-8")
+)
 
 REQUEST_DEADLINE_SECONDS = 19.0
 DICTIONARY_WAIT_SECONDS = 1.0
@@ -76,7 +87,9 @@ _lookup_cache = LookupCache()
 T = TypeVar("T")
 
 
-def _submit_dictionary(word: str, language: str | None = None, deadline: float | None = None):
+def _submit_dictionary(
+    word: str, language: str | None = None, deadline: float | None = None
+):
     if not _dictionary_slots.acquire(blocking=False):
         return None
     try:
@@ -109,13 +122,23 @@ def _cache_key(
     example_count: int = 5,
 ) -> str:
     config, _ = configured_provider(require_key=False)
-    sentence_digest = hashlib.sha256(f"{sentence.strip()}\0{context.strip()}".encode("utf-8")).hexdigest()[:16]
-    return json.dumps((
-        LOOKUP_VERSIONS["contractVersion"], LOOKUP_VERSIONS["promptVersion"],
-        config.cache_identity, "examples-2-or-5", lookup_service.effective_generation_settings(),
-        word.strip().casefold(), sentence_digest,
-        target_lang, f"examples-{example_count}",
-    ), ensure_ascii=False)
+    sentence_digest = hashlib.sha256(
+        f"{sentence.strip()}\0{context.strip()}".encode()
+    ).hexdigest()[:16]
+    return json.dumps(
+        (
+            LOOKUP_VERSIONS["contractVersion"],
+            LOOKUP_VERSIONS["promptVersion"],
+            config.cache_identity,
+            "examples-2-or-5",
+            lookup_service.effective_generation_settings(),
+            word.strip().casefold(),
+            sentence_digest,
+            target_lang,
+            f"examples-{example_count}",
+        ),
+        ensure_ascii=False,
+    )
 
 
 def clear_cache() -> None:
@@ -127,7 +150,9 @@ def clear_cache() -> None:
 async def lifespan(_app: FastAPI):
     global _dictionary_pool
     dictionary.open_client()
-    _dictionary_pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="dictionary")
+    _dictionary_pool = ThreadPoolExecutor(
+        max_workers=8, thread_name_prefix="dictionary"
+    )
     try:
         yield
     finally:
@@ -178,11 +203,38 @@ def health() -> HealthResponse:
     )
 
 
+def _require_lookup_auth(
+    authorization: str | None = Header(default=None),
+    x_api_key: str | None = Header(default=None),
+) -> None:
+    """Enforce optional server-side auth on POST /lookup when BACKEND_API_KEY is set."""
+    expected = os.getenv("BACKEND_API_KEY", "").strip()
+    if not expected:
+        return
+    candidate: str | None = None
+    if authorization:
+        scheme, _, value = authorization.partition(" ")
+        if scheme.lower() == "bearer":
+            candidate = value.strip() or None
+    if candidate is None and x_api_key:
+        candidate = x_api_key.strip() or None
+    if candidate is None or not hmac.compare_digest(candidate, expected):
+        raise HTTPException(
+            status_code=401,
+            detail={
+                "code": "unauthorized",
+                "message": "Invalid or missing backend API key.",
+            },
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+
 @app.post(
     "/lookup",
     response_model=LookupResponse,
     tags=["lookup"],
     summary="Look up a word and generate context-matched examples",
+    dependencies=[Depends(_require_lookup_auth)],
 )
 def lookup(request: LookupRequest) -> LookupResponse:
     started_at = time.monotonic()
@@ -235,17 +287,29 @@ def _lookup(request: LookupRequest) -> LookupResponse:
     started_at = time.monotonic()
     try:
         cache_key = _cache_key(
-            request.word, request.sentence, request.target_lang, request.context, request.example_count
+            request.word,
+            request.sentence,
+            request.target_lang,
+            request.context,
+            request.example_count,
         )
     except ProviderError as error:
-        raise HTTPException(error.status_code, detail={"code": error.code, "message": error.message}) from error
+        raise HTTPException(
+            error.status_code, detail={"code": error.code, "message": error.message}
+        ) from error
     try:
         return _lookup_cache.run(
-            cache_key, lambda: _produce_lookup(request, started_at),
-            wait_timeout=max(0.0, started_at + REQUEST_DEADLINE_SECONDS - time.monotonic()),
+            cache_key,
+            lambda: _produce_lookup(request, started_at),
+            wait_timeout=max(
+                0.0, started_at + REQUEST_DEADLINE_SECONDS - time.monotonic()
+            ),
         )
     except FutureTimeout as error:
-        raise HTTPException(status_code=504, detail={"code": "timeout", "message": "Lookup deadline exceeded."}) from error
+        raise HTTPException(
+            status_code=504,
+            detail={"code": "timeout", "message": "Lookup deadline exceeded."},
+        ) from error
 
 
 def _wait_for_dictionary(future: Future[T], deadline: float, budget: float) -> T:
@@ -257,29 +321,43 @@ def _wait_for_dictionary(future: Future[T], deadline: float, budget: float) -> T
     return future.result(timeout=remaining)
 
 
-def _collect_dictionary(prefetch: Future | None, request: LookupRequest, source_language: str,
-                        lemma: str, deadline: float) -> list[Meaning]:
+def _collect_dictionary(
+    prefetch: Future | None,
+    request: LookupRequest,
+    source_language: str,
+    lemma: str,
+    deadline: float,
+) -> list[Meaning]:
     if prefetch is None:
         raise RuntimeError("Dictionary queue is full")
     _wait_for_dictionary(prefetch, deadline, DICTIONARY_WAIT_SECONDS)
     enrichment_deadline = min(deadline, time.monotonic() + DICTIONARY_WAIT_SECONDS)
+
     def collect(query: str) -> list[Meaning]:
         future = _submit_dictionary(query, source_language, enrichment_deadline)
         if future is None:
             raise RuntimeError("Dictionary queue is full")
         try:
-            return _wait_for_dictionary(future, enrichment_deadline, DICTIONARY_WAIT_SECONDS)
+            return _wait_for_dictionary(
+                future, enrichment_deadline, DICTIONARY_WAIT_SECONDS
+            )
         except Exception:
             future.cancel()
             raise
 
     meanings = collect(request.word)
-    if not meanings and lemma.strip() and lemma.strip().casefold() != request.word.casefold():
+    if (
+        not meanings
+        and lemma.strip()
+        and lemma.strip().casefold() != request.word.casefold()
+    ):
         meanings = collect(lemma.strip())
     return meanings
 
 
-def _produce_lookup(request: LookupRequest, started_at: float) -> tuple[LookupResponse, float]:
+def _produce_lookup(
+    request: LookupRequest, started_at: float
+) -> tuple[LookupResponse, float]:
     deadline = started_at + REQUEST_DEADLINE_SECONDS
 
     # 1) Start dictionary lookup alongside generation.
@@ -312,14 +390,20 @@ def _produce_lookup(request: LookupRequest, started_at: float) -> tuple[LookupRe
     if time.monotonic() >= deadline:
         if dictionary_future is not None:
             dictionary_future.cancel()
-        raise HTTPException(status_code=504, detail={"code": "timeout", "message": "Lookup deadline exceeded."})
+        raise HTTPException(
+            status_code=504,
+            detail={"code": "timeout", "message": "Lookup deadline exceeded."},
+        )
 
     # 3) Collect the best-effort dictionary data for the detected language.
     dictionary_ok = True
     try:
         meanings = _collect_dictionary(
-            dictionary_future, request, generated.source_language,
-            generated.lexical.lemma, deadline,
+            dictionary_future,
+            request,
+            generated.source_language,
+            generated.lexical.lemma,
+            deadline,
         )
     except Exception as error:  # noqa: BLE001 - keep the endpoint available
         if dictionary_future is not None:
@@ -330,7 +414,9 @@ def _produce_lookup(request: LookupRequest, started_at: float) -> tuple[LookupRe
             entry_point="main._produce_lookup",
             status="error",
             level="warning",
-            error_code="deadline_exceeded" if isinstance(error, FutureTimeout) else "dictionary_unavailable",
+            error_code="deadline_exceeded"
+            if isinstance(error, FutureTimeout)
+            else "dictionary_unavailable",
             duration_ms=(time.monotonic() - started_at) * 1000,
         )
         meanings, dictionary_ok = [], False
@@ -359,7 +445,9 @@ def _produce_lookup(request: LookupRequest, started_at: float) -> tuple[LookupRe
         contractVersion=LOOKUP_VERSIONS["contractVersion"],
         promptVersion=LOOKUP_VERSIONS["promptVersion"],
         enrichmentStatus="complete" if dictionary_ok else "incomplete",
-        dictionaryRetryAt=None if dictionary_ok else time.time() + INCOMPLETE_CACHE_TTL_SECONDS,
+        dictionaryRetryAt=None
+        if dictionary_ok
+        else time.time() + INCOMPLETE_CACHE_TTL_SECONDS,
         entry=WordEntry(
             part_of_speech=generated.lexical.part_of_speech,
             definition=generated.lexical.definition,
@@ -376,5 +464,7 @@ def _produce_lookup(request: LookupRequest, started_at: float) -> tuple[LookupRe
     )
     ttl = INCOMPLETE_CACHE_TTL_SECONDS
     if dictionary_ok:
-        ttl = CACHE_TTL_SECONDS if meanings else dictionary.DICTIONARY_MISSING_TTL_SECONDS
+        ttl = (
+            CACHE_TTL_SECONDS if meanings else dictionary.DICTIONARY_MISSING_TTL_SECONDS
+        )
     return response, ttl

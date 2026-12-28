@@ -170,6 +170,35 @@ export function Popup() {
         }
     };
 
+    const openRecentLookups = async () => {
+        if (pageLock.current) return;
+        pageLock.current = true;
+        setPageBusy(true);
+        setResult(null);
+        try {
+            const [tab] = await chrome.tabs.query({active: true, lastFocusedWindow: true});
+            if (!tab?.id) {
+                throw new Error('Open a webpage to view recent lookups.');
+            }
+            const response = await chrome.tabs.sendMessage(tab.id, {type: 'OPEN_WORD_DRAWER'}) as
+                {ok: true} | {ok: false; error?: string} | undefined;
+            if (!response?.ok) {
+                throw new Error(response?.error ?? 'Could not open recent lookups on this page.');
+            }
+            window.close();
+        } catch (error) {
+            const detail = error instanceof Error ? error.message : '';
+            showError(
+                /Receiving end does not exist|Could not establish connection/i.test(detail)
+                    ? 'Recent lookups are only available on web pages.'
+                    : detail || 'Could not open recent lookups on this page.',
+            );
+        } finally {
+            pageLock.current = false;
+            setPageBusy(false);
+        }
+    };
+
     const langLabel = TARGET_LANG_OPTIONS.find((o) => o.value === lang)?.label ?? lang;
     const goalPercent = stats && stats.goalTarget > 0
         ? Math.max(0, Math.min(100, (stats.goalDone / stats.goalTarget) * 100))
@@ -221,7 +250,8 @@ export function Popup() {
                     <NavIcon icon={<LineChart size={18}/>} label="Learning dashboard"
                              onClick={() => openPage(PAGES.dashboard)}/>
                     <NavIcon icon={<History size={18}/>} label="Recent lookups"
-                             onClick={() => openPage(PAGES.history)}/>
+                             disabled={pageBusy}
+                             onClick={() => void openRecentLookups()}/>
                     <NavIcon icon={<Settings size={18}/>} label="Settings"
                              onClick={() => openPage(PAGES.settings)}/>
                 </Box>

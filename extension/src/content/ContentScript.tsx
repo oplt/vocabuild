@@ -1,24 +1,24 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import createCache from '@emotion/cache';
 import { CacheProvider } from '@emotion/react';
 import { Box } from '@mui/material';
 import { createRoot, type Root } from 'react-dom/client';
 
 import { AppThemeProvider } from '../components/AppThemeProvider';
-import { ErrorState } from '../components/ErrorState';
-import { LoadingState } from '../components/LoadingState';
-import { WordCard, WordCardFrame } from '../components/WordCard';
+import {
+  WordDrawer,
+  type ActiveLookupState,
+  type DrawerWordItem,
+} from '../components/WordDrawer';
 import { extensionStorage } from '../lib/extension-storage';
-import { buildLookupIdentityKey, lookupResultToWord } from '../lib/word-identity';
+import { VOCAB_REVISION_KEY } from '../lib/revision';
 import { loadSettings } from '../lib/settings';
 import { isHostExcluded, loadUnifiedSettings } from '../lib/settings-repository';
-import { VOCAB_REVISION_KEY } from '../lib/revision';
 import type {
-  AnchorRect,
+  HistoryEntry,
   LookupErrorPayload,
   LookupMessage,
   LookupResponse,
-  LookupResult,
   SelectionInfo,
   TargetLang,
   VocabStatusMessage,
@@ -27,115 +27,178 @@ import type {
   VocabToggleResponse,
 } from '../lib/types';
 import {
-  computeCardLayout,
-  sameAnchor,
-  sameLayout,
-  type CardLayout,
-} from './layout';
-import { captureSelection, getAnchorFromRange, isEditableTarget } from './selection';
+  buildLookupIdentityKey,
+  historyEntryIdentity,
+  lookupResultToWord,
+} from '../lib/word-identity';
+import { captureSelection, isEditableTarget } from './selection';
 
-type LookupStatus =
-  | { phase: 'loading' }
-  | { phase: 'success'; data: LookupResult; cached: boolean; targetLang: TargetLang }
-  | { phase: 'error'; error: LookupErrorPayload; targetLang: TargetLang };
-
-interface ContentScriptProps {
+interface SelectionRequest {
+  id: number;
   word: string;
   sentence: string;
   context: string;
-  initialAnchor: AnchorRect;
-  sourceRange: Range;
+}
+
+interface ContentDrawerProps {
+  selection: SelectionRequest | null;
   onClose: () => void;
 }
 
-/**
- * The in-page React tree. It runs inside the card's Shadow DOM and owns the
- * loading → success/error state machine, viewport placement and retry flow.
- */
-function ContentScript({
-  word,
-  sentence,
-  context,
-  initialAnchor,
-  sourceRange,
-  onClose,
-}: ContentScriptProps) {
-  const [status, setStatus] = useState<LookupStatus>({ phase: 'loading' });
-  const [retrying, setRetrying] = useState(false);
-  const [moreExamplesLoading, setMoreExamplesLoading] = useState(false);
-  const [isWordSaved, setIsWordSaved] = useState(false);
-  const [layout, setLayout] = useState<CardLayout>(() =>
-    computeCardLayout(initialAnchor, 0, window.innerWidth, window.innerHeight),
-  );
+function historyEntryToDrawerItem(entry: HistoryEntry): DrawerWordItem {
+  const historyIdentityKey = historyEntryIdentity(entry);
+  const identityKey = entry.result
+    ? buildLookupIdentityKey(entry.result, entry.targetLang)
+    : historyIdentityKey;
+  const key =
+    identityKey ?? `${entry.word}:${entry.targetLang}:${entry.lookedUpAt}`;
+  return {
+    key,
+    word: entry.word,
+    targetLang: entry.targetLang,
+    lookedUpAt: entry.lookedUpAt,
+    result: entry.result,
+    identityKey,
+    historyIdentityKey,
+  };
+}
 
-  const cardRef = useRef<HTMLDivElement | null>(null);
-  const anchorRef = useRef<AnchorRect>(initialAnchor);
+function formatLookupFailure(error: unknown): LookupErrorPayload {
+  const detail = error instanceof Error ? error.message : String(error);
+  const reloaded = /Extension context invalidated/i.test(detail);
+  return {
+    code: reloaded ? 'extension_reloaded' : 'unknown',
+    message: reloaded
+      ? 'The extension was reloaded. Refresh this page and try again.'
+      : 'Could not reach the extension background worker. Try reloading the page.',
+  };
+}
+
+/**
+ * The in-page React tree running inside the drawer's Shadow DOM.
+ * Owns the active lookup flow, the persistent expandable word list,
+ * and vocabulary save state synchronization.
+ */
+function ContentDrawer({ selection, onClose }: ContentDrawerProps) {
+  const [items, setItems] = useState<DrawerWordItem[]>([]);
+  const [expandedKeys, setExpandedKeys] = useState<Set<string>>(() => new Set());
+  const [activeLookup, setActiveLookup] = useState<ActiveLookupState>(() =>
+    selection
+      ? {
+          phase: 'loading',
+          word: selection.word,
+          sentence: selection.sentence,
+        }
+      : { phase: 'idle' },
+  );
+  const [savedByIdentityKey, setSavedByIdentityKey] = useState<
+    Record<string, boolean>
+  >({});
+  const [loadingItemKeys, setLoadingItemKeys] = useState<Record<string, boolean>>(
+    {},
+  );
+  const [errorByItemKey, setErrorByItemKey] = useState<
+    Record<string, LookupErrorPayload>
+  >({});
+  const [moreExamplesKey, setMoreExamplesKey] = useState<string | null>(null);
+
   const mountedRef = useRef(true);
   const requestSeq = useRef(0);
   const targetLangRef = useRef<TargetLang>('en');
+  const itemsRef = useRef<DrawerWordItem[]>(items);
+  itemsRef.current = items;
+  const expandedKeysRef = useRef<Set<string>>(expandedKeys);
+  expandedKeysRef.current = expandedKeys;
 
-  const measure = useCallback(() => {
-    const card = cardRef.current;
-    if (!card) return;
-    // Use the unclipped height so the card can recalculate its position and height.
-    const body = card.querySelector('[data-scroll]');
-    const hiddenHeight = body ? body.scrollHeight - body.clientHeight : 0;
-    const next = computeCardLayout(
-      anchorRef.current,
-      card.offsetHeight + hiddenHeight,
-      window.innerWidth,
-      window.innerHeight,
-    );
-    setLayout((previous) => (sameLayout(previous, next) ? previous : next));
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      requestSeq.current += 1;
+    };
   }, []);
 
-  // Keep the card glued to the selected word while the page scrolls/resizes.
-  // If the anchor leaves the viewport, computeCardLayout hides the card.
+  const checkVocabStatus = useCallback(async (identityKey: string) => {
+    if (!identityKey) return;
+    const message: VocabStatusMessage = { type: 'VOCAB_STATUS', identityKey };
+    try {
+      const response = (await chrome.runtime.sendMessage(message)) as
+        | VocabStatusResponse
+        | undefined;
+      if (!mountedRef.current || !response?.ok) return;
+      setSavedByIdentityKey((prev) =>
+        prev[identityKey] === response.saved
+          ? prev
+          : { ...prev, [identityKey]: response.saved },
+      );
+    } catch (error) {
+      console.warn('[Vocabuild] Could not read saved vocabulary status.', error);
+    }
+  }, []);
+
+  // Load saved lookup history into the drawer list on mount.
   useEffect(() => {
-    let frame = 0;
-
-    const updateAnchor = () => {
-      frame = 0;
-      const next = getAnchorFromRange(sourceRange);
-      if (!next || sameAnchor(anchorRef.current, next)) return;
-      anchorRef.current = next;
-      measure();
-    };
-
-    const handleViewportChange = () => {
-      if (frame !== 0) return;
-      frame = window.requestAnimationFrame(updateAnchor);
-    };
-
-    window.addEventListener('scroll', handleViewportChange, { capture: true, passive: true });
-    window.addEventListener('resize', handleViewportChange, { passive: true });
+    let cancelled = false;
+    void (async () => {
+      try {
+        const response = (await chrome.runtime.sendMessage({
+          type: 'HISTORY_LIST',
+          count: 50,
+        })) as
+          | { ok: true; entries: HistoryEntry[] }
+          | { ok: false; error?: string }
+          | undefined;
+        if (cancelled || !mountedRef.current || !response?.ok) return;
+        const historyItems = response.entries.map(historyEntryToDrawerItem);
+        setItems((prev) => {
+          const seen = new Set(prev.map((item) => item.key));
+          const merged = [...prev];
+          for (const entry of historyItems) {
+            if (!seen.has(entry.key)) {
+              seen.add(entry.key);
+              merged.push(entry);
+            }
+          }
+          return merged;
+        });
+      } catch (error) {
+        console.warn('[Vocabuild] Could not load lookup history.', error);
+      }
+    })();
 
     return () => {
-      if (frame !== 0) window.cancelAnimationFrame(frame);
-      window.removeEventListener('scroll', handleViewportChange, true);
-      window.removeEventListener('resize', handleViewportChange);
+      cancelled = true;
     };
-  }, [sourceRange, measure]);
+  }, []);
 
-  // Re-measure after every render and whenever the card changes size.
-  useLayoutEffect(() => {
-    measure();
-    const card = cardRef.current;
-    if (!card) return undefined;
-    const observer = new ResizeObserver(measure);
-    observer.observe(card);
-    return () => observer.disconnect();
-  }, [measure, status.phase]);
+  // Keep saved status synced when vocabulary changes elsewhere (e.g. dashboard).
+  useEffect(() => {
+    const unsubscribe = extensionStorage.subscribe((changedKey) => {
+      if (changedKey !== VOCAB_REVISION_KEY) return;
+      const keysToRefresh = new Set<string>();
+      for (const item of itemsRef.current) {
+        if (item.identityKey && expandedKeysRef.current.has(item.key)) {
+          keysToRefresh.add(item.identityKey);
+        }
+      }
+      keysToRefresh.forEach((key) => {
+        void checkVocabStatus(key);
+      });
+    });
+    return unsubscribe;
+  }, [checkVocabStatus]);
 
   const performLookup = useCallback(
-    async (targetLang: TargetLang): Promise<void> => {
+    async (
+      req: SelectionRequest,
+      targetLang: TargetLang,
+    ): Promise<void> => {
       const requestId = ++requestSeq.current;
-      setMoreExamplesLoading(false);
       const message: LookupMessage = {
         type: 'LOOKUP',
-        word,
-        sentence,
-        context,
+        word: req.word,
+        sentence: req.sentence,
+        context: req.context,
         targetLang,
       };
 
@@ -146,184 +209,252 @@ function ContentScript({
           | undefined;
       } catch (error) {
         if (!mountedRef.current || requestId !== requestSeq.current) return;
-        const detail = error instanceof Error ? error.message : String(error);
-        const messageText = /Extension context invalidated/i.test(detail)
-          ? 'The extension was reloaded. Refresh this page and try again.'
-          : 'Could not reach the extension background worker. Try reloading the page.';
-        setStatus({
+        setActiveLookup({
           phase: 'error',
-          targetLang,
-          error: {
-            code: /Extension context invalidated/i.test(detail) ? 'extension_reloaded' : 'unknown',
-            message: messageText,
-          },
+          word: req.word,
+          sentence: req.sentence,
+          error: formatLookupFailure(error),
+          retrying: false,
         });
-        setRetrying(false);
         return;
       }
 
       if (!mountedRef.current || requestId !== requestSeq.current) return;
 
       if (!response) {
-        setStatus({
+        setActiveLookup({
           phase: 'error',
-          targetLang,
+          word: req.word,
+          sentence: req.sentence,
           error: {
             code: 'unknown',
             message: 'The extension background worker returned no response.',
           },
+          retrying: false,
         });
-        setRetrying(false);
         return;
       }
 
       if (response.ok) {
         const { ok: _ok, cached, ...data } = response;
-        setStatus({
-          phase: 'success',
+        const identityKey = buildLookupIdentityKey(data, targetLang);
+        const word = data.word || req.word;
+        const newItem: DrawerWordItem = {
+          key: identityKey,
+          word,
           targetLang,
+          lookedUpAt: Date.now(),
           cached,
-          data,
-        });
+          sentence: req.sentence,
+          context: req.context,
+          result: data,
+          identityKey,
+          historyIdentityKey: historyEntryIdentity({
+            word,
+            targetLang,
+            result: data,
+          }),
+        };
+
+        setItems((prev) => [
+          newItem,
+          ...prev.filter((item) => item.key !== identityKey),
+        ]);
+        setActiveLookup({ phase: 'success', key: identityKey });
+        void checkVocabStatus(identityKey);
       } else {
-        setStatus({
+        setActiveLookup({
           phase: 'error',
-          targetLang,
+          word: req.word,
+          sentence: req.sentence,
           error: response.error ?? {
             code: 'unknown',
             message: 'The lookup failed without an error message.',
           },
+          retrying: false,
         });
       }
-      setRetrying(false);
     },
-    [word, sentence, context],
+    [checkVocabStatus],
   );
 
-  const handleMoreExamples = useCallback(async () => {
-    if (moreExamplesLoading || status.phase !== 'success') return;
-    const targetLang = status.targetLang;
-    setMoreExamplesLoading(true);
-    try {
-      const response = (await chrome.runtime.sendMessage({
-        type: 'MORE_EXAMPLES',
-        word,
-        sentence,
-        context,
-        targetLang,
-      })) as LookupResponse | undefined;
-      if (!mountedRef.current) return;
-      if (!response) {
-        throw new Error('The extension returned no additional-examples response.');
-      }
-      if (response.ok) {
-        const { ok: _ok, cached, ...data } = response;
-        setStatus({ phase: 'success', data, cached, targetLang });
-      } else {
-        setStatus({ phase: 'error', error: response.error, targetLang });
-      }
-    } catch (error) {
-      if (!mountedRef.current) return;
-      setStatus({
-        phase: 'error',
-        targetLang,
-        error: {
-          code: 'unknown',
-          message: error instanceof Error ? error.message : 'Could not generate more examples.',
-        },
-      });
-    } finally {
-      if (mountedRef.current) setMoreExamplesLoading(false);
-    }
-  }, [context, sentence, moreExamplesLoading, status, word]);
-
   useEffect(() => {
-    mountedRef.current = true;
     let cancelled = false;
+    if (!selection) {
+      setActiveLookup({ phase: 'idle' });
+      return () => {
+        cancelled = true;
+      };
+    }
+    setActiveLookup({
+      phase: 'loading',
+      word: selection.word,
+      sentence: selection.sentence,
+    });
 
     void (async () => {
       const settings = await loadSettings();
       if (cancelled) return;
       targetLangRef.current = settings.targetLang;
-      await performLookup(settings.targetLang);
+      await performLookup(selection, settings.targetLang);
     })();
 
     return () => {
       cancelled = true;
-      mountedRef.current = false;
-      requestSeq.current += 1;
     };
-  }, [performLookup]);
+  }, [selection, performLookup]);
 
-  const handleRetry = () => {
-    if (status.phase === 'error' && status.error.code === 'extension_reloaded') {
+  const handleRetryActive = useCallback(() => {
+    if (!selection) return;
+    if (
+      activeLookup.phase === 'error' &&
+      activeLookup.error.code === 'extension_reloaded'
+    ) {
       window.location.reload();
       return;
     }
-    if (retrying) return;
-    setRetrying(true);
+    if (activeLookup.phase === 'error' && activeLookup.retrying) return;
+    setActiveLookup({
+      phase: 'error',
+      word: selection.word,
+      sentence: selection.sentence,
+      error:
+        activeLookup.phase === 'error'
+          ? activeLookup.error
+          : { code: 'unknown', message: 'Retrying…' },
+      retrying: true,
+    });
+
     void (async () => {
       try {
         const settings = await loadSettings();
         if (!mountedRef.current) return;
         targetLangRef.current = settings.targetLang;
-        await performLookup(settings.targetLang);
+        await performLookup(selection, settings.targetLang);
       } catch (error) {
         if (!mountedRef.current) return;
         console.warn('[Vocabuild] Could not reload lookup settings.', error);
-        setStatus({
+        setActiveLookup({
           phase: 'error',
-          targetLang: targetLangRef.current,
+          word: selection.word,
+          sentence: selection.sentence,
           error: {
             code: 'unknown',
             message: 'Could not reload settings. Try again.',
           },
+          retrying: false,
         });
-        setRetrying(false);
       }
     })();
-  };
+  }, [activeLookup, performLookup, selection]);
 
-  let card: JSX.Element;
-  useEffect(() => {
-    if (status.phase !== 'success') return;
-    const identityKey = buildLookupIdentityKey(status.data, status.targetLang);
-    let cancelled = false;
+  const loadItemDetails = useCallback(
+    async (item: DrawerWordItem) => {
+      if (item.result || loadingItemKeys[item.key]) return;
+      setLoadingItemKeys((prev) => ({ ...prev, [item.key]: true }));
+      setErrorByItemKey((prev) => {
+        const next = { ...prev };
+        delete next[item.key];
+        return next;
+      });
 
-    const refresh = async () => {
-      const message: VocabStatusMessage = { type: 'VOCAB_STATUS', identityKey };
       try {
-        const response = (await chrome.runtime.sendMessage(message)) as
-          | VocabStatusResponse
-          | undefined;
-        if (cancelled || !mountedRef.current) return;
-        if (response?.ok) {
-          setIsWordSaved(response.saved);
+        const response = (await chrome.runtime.sendMessage({
+          type: 'LOOKUP',
+          word: item.word,
+          sentence: item.sentence ?? '',
+          context: item.context ?? '',
+          targetLang: item.targetLang,
+        } satisfies LookupMessage)) as LookupResponse | undefined;
+
+        if (!mountedRef.current) return;
+
+        if (!response) {
+          setErrorByItemKey((prev) => ({
+            ...prev,
+            [item.key]: {
+              code: 'unknown',
+              message: 'The extension background worker returned no response.',
+            },
+          }));
+          return;
+        }
+
+        if (response.ok) {
+          const { ok: _ok, cached, ...data } = response;
+          const identityKey = buildLookupIdentityKey(data, item.targetLang);
+          setItems((prev) =>
+            prev.map((entry) =>
+              entry.key === item.key
+                ? {
+                    ...entry,
+                    result: data,
+                    cached,
+                    identityKey,
+                    historyIdentityKey:
+                      entry.historyIdentityKey ??
+                      historyEntryIdentity({
+                        word: data.word || entry.word,
+                        targetLang: entry.targetLang,
+                        result: data,
+                      }),
+                  }
+                : entry,
+            ),
+          );
+          void checkVocabStatus(identityKey);
+        } else {
+          setErrorByItemKey((prev) => ({
+            ...prev,
+            [item.key]: response.error,
+          }));
         }
       } catch (error) {
-        console.warn('[Vocabuild] Could not read saved vocabulary status.', error);
+        if (!mountedRef.current) return;
+        setErrorByItemKey((prev) => ({
+          ...prev,
+          [item.key]: formatLookupFailure(error),
+        }));
+      } finally {
+        if (mountedRef.current) {
+          setLoadingItemKeys((prev) => {
+            const next = { ...prev };
+            delete next[item.key];
+            return next;
+          });
+        }
       }
-    };
+    },
+    [checkVocabStatus, loadingItemKeys],
+  );
 
-    void refresh();
-    const unsubscribe = extensionStorage.subscribe((changedKey) => {
-      if (changedKey === VOCAB_REVISION_KEY) void refresh();
-    });
+  const handleToggleExpand = useCallback(
+    (item: DrawerWordItem) => {
+      const willExpand = !expandedKeysRef.current.has(item.key);
+      // Only one word card stays open at a time; clicking the open word closes it.
+      setExpandedKeys(willExpand ? new Set([item.key]) : new Set());
 
-    return () => {
-      cancelled = true;
-      unsubscribe();
-    };
-  }, [status]);
+      if (willExpand) {
+        if (item.identityKey && savedByIdentityKey[item.identityKey] === undefined) {
+          void checkVocabStatus(item.identityKey);
+        }
+        if (!item.result) {
+          void loadItemDetails(item);
+        }
+      }
+    },
+    [checkVocabStatus, loadItemDetails, savedByIdentityKey],
+  );
 
-  const handleToggleSave = useCallback(async () => {
-    if (status.phase !== 'success') return;
-    const identityKey = buildLookupIdentityKey(status.data, status.targetLang);
+  const handleToggleSave = useCallback(async (item: DrawerWordItem) => {
+    if (!item.result) return;
+    const identityKey =
+      item.identityKey ?? buildLookupIdentityKey(item.result, item.targetLang);
     const source = window.location.hostname || 'Web lookup';
     const message: VocabToggleMessage = {
       type: 'VOCAB_TOGGLE',
       identityKey,
-      word: lookupResultToWord(status.data, status.targetLang, source),
+      word: lookupResultToWord(item.result, item.targetLang, source),
     };
 
     try {
@@ -332,49 +463,105 @@ function ContentScript({
         | undefined;
       if (!response?.ok) {
         if (response) {
-          console.warn(`[Vocabuild] Could not update saved vocabulary: ${response.error}`);
+          console.warn(
+            `[Vocabuild] Could not update saved vocabulary: ${response.error}`,
+          );
         }
         return;
       }
       if (mountedRef.current) {
-        setIsWordSaved(response.saved);
+        setSavedByIdentityKey((prev) => ({
+          ...prev,
+          [identityKey]: response.saved,
+        }));
       }
     } catch (error) {
       console.warn('[Vocabuild] Could not update saved vocabulary.', error);
     }
-  }, [status]);
+  }, []);
 
-  if (status.phase === 'success') {
-    card = (
-      <WordCard
-        data={status.data}
-        targetLang={status.targetLang}
-        cached={status.cached}
-        saved={isWordSaved}
-        onToggleSave={() => void handleToggleSave()}
-        onMoreExamples={status.data.examples.length < 5 ? () => void handleMoreExamples() : undefined}
-        moreExamplesLoading={moreExamplesLoading}
-        onClose={onClose}
-        cardRef={cardRef}
-        maxHeight={layout.maxHeight}
-      />
+  const handleDelete = useCallback(async (item: DrawerWordItem) => {
+    const identityKey =
+      item.historyIdentityKey ??
+      (item.result
+        ? historyEntryIdentity({
+            word: item.word,
+            targetLang: item.targetLang,
+            result: item.result,
+          })
+        : item.identityKey);
+
+    setItems((prev) => prev.filter((entry) => entry.key !== item.key));
+    setExpandedKeys((prev) => {
+      if (!prev.has(item.key)) return prev;
+      const next = new Set(prev);
+      next.delete(item.key);
+      return next;
+    });
+    setLoadingItemKeys((prev) => {
+      if (!(item.key in prev)) return prev;
+      const next = { ...prev };
+      delete next[item.key];
+      return next;
+    });
+    setErrorByItemKey((prev) => {
+      if (!(item.key in prev)) return prev;
+      const next = { ...prev };
+      delete next[item.key];
+      return next;
+    });
+    setMoreExamplesKey((prev) => (prev === item.key ? null : prev));
+    setActiveLookup((prev) =>
+      prev.phase === 'success' && prev.key === item.key
+        ? { phase: 'idle' }
+        : prev,
     );
-  } else {
-    card = (
-      <WordCardFrame
-        word={word}
-        onClose={onClose}
-        cardRef={cardRef}
-        maxHeight={layout.maxHeight}
-      >
-        {status.phase === 'loading' ? (
-          <LoadingState word={word} />
-        ) : (
-          <ErrorState error={status.error} onRetry={handleRetry} retrying={retrying} />
-        )}
-      </WordCardFrame>
-    );
-  }
+
+    if (!identityKey) return;
+    try {
+      await chrome.runtime.sendMessage({
+        type: 'HISTORY_REMOVE',
+        identityKey,
+      });
+    } catch (error) {
+      console.warn('[Vocabuild] Could not delete lookup history entry.', error);
+    }
+  }, []);
+
+  const handleMoreExamples = useCallback(
+    async (item: DrawerWordItem) => {
+      if (moreExamplesKey || !item.result) return;
+      setMoreExamplesKey(item.key);
+      try {
+        const response = (await chrome.runtime.sendMessage({
+          type: 'MORE_EXAMPLES',
+          word: item.word,
+          sentence: item.sentence ?? '',
+          context: item.context ?? '',
+          targetLang: item.targetLang,
+          result: item.result,
+        })) as LookupResponse | undefined;
+        if (!mountedRef.current) return;
+        if (response?.ok) {
+          const { ok: _ok, cached, ...data } = response;
+          setItems((prev) =>
+            prev.map((entry) =>
+              entry.key === item.key
+                ? { ...entry, result: data, cached }
+                : entry,
+            ),
+          );
+        }
+      } catch (error) {
+        console.warn('[Vocabuild] Could not generate more examples.', error);
+      } finally {
+        if (mountedRef.current) {
+          setMoreExamplesKey(null);
+        }
+      }
+    },
+    [moreExamplesKey],
+  );
 
   return (
     <Box
@@ -382,20 +569,24 @@ function ContentScript({
         position: 'fixed',
         inset: 0,
         pointerEvents: 'none',
-        visibility: layout.hidden ? 'hidden' : 'visible',
       }}
     >
-      <Box
-        sx={{
-          position: 'fixed',
-          left: `${layout.left}px`,
-          top: `${layout.top}px`,
-          width: `${layout.width}px`,
-          pointerEvents: 'none',
-        }}
-      >
-        {card}
-      </Box>
+      <WordDrawer
+        items={items}
+        expandedKeys={expandedKeys}
+        activeLookup={activeLookup}
+        savedByIdentityKey={savedByIdentityKey}
+        loadingItemKeys={loadingItemKeys}
+        errorByItemKey={errorByItemKey}
+        moreExamplesKey={moreExamplesKey}
+        onToggleExpand={handleToggleExpand}
+        onClose={onClose}
+        onRetryActive={handleRetryActive}
+        onRetryItem={(item) => void loadItemDetails(item)}
+        onToggleSave={(item) => void handleToggleSave(item)}
+        onDelete={(item) => void handleDelete(item)}
+        onMoreExamples={(item) => void handleMoreExamples(item)}
+      />
     </Box>
   );
 }
@@ -411,13 +602,15 @@ const DEDUPE_WINDOW_MS = 900;
 interface ShadowMount {
   host: HTMLElement;
   root: Root;
+  emotionCache: ReturnType<typeof createCache>;
 }
 
-interface ActiveCard extends ShadowMount {
+interface ActiveDrawer extends ShadowMount {
   signature: string;
 }
 
-let activeCard: ActiveCard | null = null;
+let activeDrawer: ActiveDrawer | null = null;
+let selectionSeq = 0;
 let lastShownAt = 0;
 let listenersBound = false;
 let lookupEnabled = true;
@@ -433,12 +626,17 @@ function ensureEnabledState(): Promise<void> {
         lookupEnabled =
           settings.enabled &&
           !isHostExcluded(window.location.hostname, settings.excludedDomains);
-        if (!lookupEnabled) closeActiveCard();
+        if (!lookupEnabled) closeActiveDrawer();
       })
       .catch((error: unknown) => {
         // Keep the last known state, but allow the next selection to retry.
         if (generation === enabledSettingsGeneration) {
-          if (!(error instanceof Error && /Extension context invalidated/i.test(error.message))) {
+          if (
+            !(
+              error instanceof Error &&
+              /Extension context invalidated/i.test(error.message)
+            )
+          ) {
             console.warn('[Vocabuild] Could not refresh lookup settings.', error);
           }
         }
@@ -491,9 +689,9 @@ const SHADOW_BASE_CSS = `
       "Helvetica Neue", Arial, "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
-    animation: vb-in 0.18s cubic-bezier(0.2, 0.8, 0.2, 1);
+    animation: vb-in 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
   }
-  @keyframes vb-in { from { opacity: 0; translate: 0 6px; } }
+  @keyframes vb-in { from { opacity: 0; translate: 16px 0; } }
   @media (prefers-reduced-motion: reduce) { #vocabuild-mount { animation: none; } }
 `;
 
@@ -501,7 +699,7 @@ function createShadowMount(
   hostTag: string,
   attribute: string,
   emotionKey: string,
-): { host: HTMLElement; root: Root; emotionCache: ReturnType<typeof createCache> } {
+): ShadowMount {
   const host = document.createElement(hostTag);
   host.setAttribute(attribute, 'true');
   host.style.cssText = HOST_STYLE;
@@ -542,49 +740,58 @@ function unmountShadowMount(mount: ShadowMount | null): void {
   mount.host.remove();
 }
 
-function closeActiveCard(): void {
-  const card = activeCard;
-  if (!card) return;
-  activeCard = null;
-  unmountShadowMount(card);
+function closeActiveDrawer(): void {
+  const drawer = activeDrawer;
+  if (!drawer) return;
+  activeDrawer = null;
+  unmountShadowMount(drawer);
 }
 
-function showCard(info: SelectionInfo, range: Range): void {
-  const signature = `${info.word}\u0000${info.sentence}`;
+const HISTORY_DRAWER_SIGNATURE = '\u0000history';
+
+function showDrawer(info: SelectionInfo | null): void {
+  const signature = info
+    ? `${info.word}\u0000${info.sentence}`
+    : HISTORY_DRAWER_SIGNATURE;
   const now = Date.now();
 
   // A double-click fires mouseup and then dblclick for the same selection.
-  // Keep the first card instead of tearing it down and remounting it.
+  // Keep the first lookup instead of re-triggering it.
   if (
-    activeCard &&
-    activeCard.signature === signature &&
+    info &&
+    activeDrawer &&
+    activeDrawer.signature === signature &&
     now - lastShownAt < DEDUPE_WINDOW_MS
   ) {
     return;
   }
 
-  closeActiveCard();
+  const request: SelectionRequest | null = info
+    ? {
+        id: ++selectionSeq,
+        word: info.word,
+        sentence: info.sentence,
+        context: info.context,
+      }
+    : null;
 
-  const { host, root, emotionCache } = createShadowMount(
-    HOST_TAG,
-    'data-vocabuild-root',
-    'vocabuild',
-  );
+  if (!activeDrawer) {
+    const mount = createShadowMount(
+      HOST_TAG,
+      'data-vocabuild-root',
+      'vocabuild',
+    );
+    activeDrawer = { ...mount, signature };
+  } else {
+    activeDrawer.signature = signature;
+  }
 
-  activeCard = { host, root, signature };
   lastShownAt = now;
 
-  root.render(
-    <CacheProvider value={emotionCache}>
+  activeDrawer.root.render(
+    <CacheProvider value={activeDrawer.emotionCache}>
       <AppThemeProvider>
-        <ContentScript
-          word={info.word}
-          sentence={info.sentence}
-          context={info.context}
-          initialAnchor={info.anchor}
-          sourceRange={range}
-          onClose={closeActiveCard}
-        />
+        <ContentDrawer selection={request} onClose={closeActiveDrawer} />
       </AppThemeProvider>
     </CacheProvider>,
   );
@@ -592,7 +799,7 @@ function showCard(info: SelectionInfo, range: Range): void {
 
 function isEventInsideOverlay(event: Event): boolean {
   const path = event.composedPath();
-  if (activeCard && path.includes(activeCard.host)) return true;
+  if (activeDrawer && path.includes(activeDrawer.host)) return true;
   return false;
 }
 
@@ -600,32 +807,33 @@ export function lookupSelection(): void {
   const info = captureSelection();
   const selection = window.getSelection();
   if (!info || !selection || selection.rangeCount === 0) return;
-  // A live Range clone lets the card follow the word on scroll and resize.
-  const range = selection.getRangeAt(0).cloneRange();
 
   void ensureEnabledState().then(() => {
     if (!lookupEnabled) return;
-    showCard(info, range);
+    showDrawer(info);
   });
 }
 
-function handlePointerDown(event: PointerEvent): void {
-  const path = event.composedPath();
-  if (activeCard && !path.includes(activeCard.host)) {
-    closeActiveCard();
-  }
+/** Open the drawer with lookup history and no active selection. */
+export function openWordDrawer(): Promise<boolean> {
+  return ensureEnabledState().then(() => {
+    if (!lookupEnabled) return false;
+    showDrawer(null);
+    return true;
+  });
 }
 
 function handleMouseUp(event: MouseEvent): void {
-  if (event.button !== 0 || isEventInsideOverlay(event) || isEditableTarget(event)) return;
+  if (event.button !== 0 || isEventInsideOverlay(event) || isEditableTarget(event))
+    return;
   // Wait a tick: a click on selected text collapses it only after mouseup.
   window.setTimeout(lookupSelection, 0);
 }
 
 function handleKeyDown(event: KeyboardEvent): void {
   if (event.key !== 'Escape') return;
-  if (activeCard) {
-    closeActiveCard();
+  if (activeDrawer) {
+    closeActiveDrawer();
   }
 }
 
@@ -633,11 +841,10 @@ function bindPageListeners(): void {
   if (listenersBound) return;
   listenersBound = true;
 
-  document.addEventListener('pointerdown', handlePointerDown, true);
   document.addEventListener('mouseup', handleMouseUp, true);
   document.addEventListener('keydown', handleKeyDown, true);
 
-  window.addEventListener('pagehide', closeActiveCard);
+  window.addEventListener('pagehide', closeActiveDrawer);
 
   chrome.storage.onChanged.addListener((changes, areaName) => {
     if (areaName === 'local' && changes['vocabuild:settings']) {
@@ -646,10 +853,12 @@ function bindPageListeners(): void {
     }
     if (areaName !== 'sync' || !changes.enabled) return;
     const nextEnabled =
-      typeof changes.enabled.newValue === 'boolean' ? changes.enabled.newValue : true;
+      typeof changes.enabled.newValue === 'boolean'
+        ? changes.enabled.newValue
+        : true;
     lookupEnabled = nextEnabled;
     if (!nextEnabled) {
-      closeActiveCard();
+      closeActiveDrawer();
     }
     void invalidateEnabledState();
   });

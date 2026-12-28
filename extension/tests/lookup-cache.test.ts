@@ -262,6 +262,41 @@ describe('pruneExpiredLookupCache', () => {
   });
 });
 
+describe('removeLookupCacheForHistoryIdentity', () => {
+  it('removes every matching envelope and index record, including warm memory', async () => {
+    await cache.writeLookupCache('lookup:v3:bank-a', makeLookupResult('bank') as never, 'en');
+    await cache.writeLookupCache('lookup:v3:bank-b', makeLookupResult('bank') as never, 'en');
+    await cache.writeLookupCache('lookup:v3:huis', makeLookupResult('huis') as never, 'en');
+    await cache.readLookupCache('lookup:v3:bank-a');
+    const { historyEntryIdentity } = await import('../src/lib/word-identity');
+
+    await cache.removeLookupCacheForHistoryIdentity(
+      historyEntryIdentity({
+        word: 'bank',
+        targetLang: 'en',
+        result: makeLookupResult('bank') as never,
+      }),
+    );
+
+    expect(localData['lookup:v3:bank-a']).toBeUndefined();
+    expect(localData['lookup:v3:bank-b']).toBeUndefined();
+    expect(localData['lookup:v3:huis']).toBeDefined();
+    const index = localData['vocabuild:lookup-cache-index'] as Record<string, unknown>;
+    expect(index['lookup:v3:bank-a']).toBeUndefined();
+    expect(index['lookup:v3:bank-b']).toBeUndefined();
+    expect(index['lookup:v3:huis']).toBeDefined();
+
+    // Warm memory must be dropped too; if it survived, readLookupCache would
+    // return it without touching the failing storage read below.
+    const getSpy = vi.spyOn(localArea, 'get').mockRejectedValue(new Error('storage unavailable'));
+    try {
+      expect(await cache.readLookupCache('lookup:v3:bank-a')).toBeNull();
+    } finally {
+      getSpy.mockRestore();
+    }
+  });
+});
+
 describe('createSingleFlight', () => {
   it('coalesces concurrent calls with the same key', async () => {
     const singleFlight = cache.createSingleFlight<number>();

@@ -10,7 +10,13 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-SOURCE_LANGUAGES = set(json.loads((Path(__file__).resolve().parent.parent / "shared" / "source-languages.json").read_text(encoding="utf-8")))
+SOURCE_LANGUAGES = set(
+    json.loads(
+        (
+            Path(__file__).resolve().parent.parent / "shared" / "source-languages.json"
+        ).read_text(encoding="utf-8")
+    )
+)
 
 TargetLang = Literal["en", "nl", "de", "fr", "es", "it", "pt", "ar", "zh", "ru"]
 
@@ -152,7 +158,9 @@ class WordEntry(BaseModel):
     equivalents: list[str] = Field(default_factory=list)
     # Present singular, past singular, perfect (verbs only; [] otherwise).
     conjugation: list[str] = Field(default_factory=list)
-    verb_forms: list[VerbForm] = Field(default_factory=list, max_length=MAX_CONJUGATIONS)
+    verb_forms: list[VerbForm] = Field(
+        default_factory=list, max_length=MAX_CONJUGATIONS
+    )
     collocations: list[str] = Field(default_factory=list)
     synonyms: list[str] = Field(default_factory=list)
 
@@ -218,8 +226,12 @@ class LookupResponse(BaseModel):
 class LexicalSense(BaseModel):
     lemma: str = Field(min_length=1, max_length=120)
     unit: str = Field(min_length=1, max_length=120)
-    unit_kind: Literal["word", "selected_phrase", "fixed_expression", "separable_verb"] = Field(serialization_alias="unitKind")
-    part_of_speech: str = Field(min_length=1, max_length=64, serialization_alias="partOfSpeech")
+    unit_kind: Literal[
+        "word", "selected_phrase", "fixed_expression", "separable_verb"
+    ] = Field(serialization_alias="unitKind")
+    part_of_speech: str = Field(
+        min_length=1, max_length=64, serialization_alias="partOfSpeech"
+    )
     definition: str = Field(min_length=1, max_length=600)
     equivalents: list[str] = Field(min_length=1, max_length=4)
     candidate_id: str | None = Field(default=None, serialization_alias="candidateId")
@@ -228,7 +240,12 @@ class LexicalSense(BaseModel):
     @field_validator("equivalents")
     @classmethod
     def validate_equivalents(cls, values: list[str]) -> list[str]:
-        if any(not item.strip() or len(item) > MAX_TERM_CHARS or re.search(r"[.!?\n]", item) for item in values):
+        if any(
+            not item.strip()
+            or len(item) > MAX_TERM_CHARS
+            or re.search(r"[.!?\n]", item)
+            for item in values
+        ):
             raise ValueError("equivalents must be short lexical terms")
         return values
 
@@ -239,7 +256,9 @@ class GeneratedEntry(BaseModel):
     transitivity: str = Field(default="", max_length=64)
     register: str = Field(default="", max_length=64)
     conjugation: list[str] = Field(default_factory=list, max_length=MAX_CONJUGATIONS)
-    verb_forms: list[VerbForm] = Field(default_factory=list, max_length=MAX_CONJUGATIONS)
+    verb_forms: list[VerbForm] = Field(
+        default_factory=list, max_length=MAX_CONJUGATIONS
+    )
     collocations: list[str] = Field(default_factory=list, max_length=MAX_COLLOCATIONS)
     synonyms: list[str] = Field(default_factory=list, max_length=MAX_SYNONYMS)
 
@@ -286,7 +305,10 @@ class LookupSenseResponse(BaseModel):
     def examples_must_be_distinct(cls, examples: list[Example]) -> list[Example]:
         if len(examples) not in (2, 5):
             raise ValueError("examples must contain exactly two or five items")
-        normalized = [" ".join(unicodedata.normalize("NFC", example.sentence).casefold().split()) for example in examples]
+        normalized = [
+            " ".join(unicodedata.normalize("NFC", example.sentence).casefold().split())
+            for example in examples
+        ]
         if len(set(normalized)) != len(normalized):
             raise ValueError("examples must be different sentences")
         return examples

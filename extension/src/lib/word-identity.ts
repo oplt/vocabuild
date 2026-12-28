@@ -255,6 +255,32 @@ export function buildLookupIdentityKey(result: LookupResult, targetLang: TargetL
   });
 }
 
+export function normalizeHistoryWordKey(word: string): string {
+  return word.trim().toLocaleLowerCase('nl-NL');
+}
+
+/** Identity key for a history entry: source lang + word + target lang + sense. */
+export function historyEntryIdentity(entry: {
+  word: string;
+  targetLang: TargetLang;
+  result?: LookupResult;
+  sourceLanguage?: string;
+  senseId?: string;
+  identityKey?: string;
+}): string {
+  if (entry.identityKey?.startsWith('["history-v4"')) return entry.identityKey;
+  const source = entry.sourceLanguage || entry.result?.language || '';
+  const sense = entry.senseId || (entry.result
+    ? entry.result.lexical || entry.result.senseId
+      ? resolveSenseId(entry.result)
+      : buildLookupIdentityKey(entry.result, entry.targetLang)
+    : entry.identityKey || '');
+  return JSON.stringify([
+    'history-v4', source.normalize('NFC').trim().toLocaleLowerCase(),
+    normalizeHistoryWordKey(entry.word), entry.targetLang, sense,
+  ]);
+}
+
 export function getWordIdentityKey(word: Word): string {
   if (word.identityKey) return word.identityKey;
   // v3 identity for words that carry a sense ID; fall back to v2 for legacy rows.

@@ -146,21 +146,14 @@ describe('WordCard verb tense details', () => {
     expect(translation.parentElement).not.toBe(sourceRow);
   });
 
-  it('moves the content disclaimer into a top-right tooltip', async () => {
-    const { container } = renderCard();
+  it('does not render the content disclaimer tooltip or language pair inside WordCard', async () => {
+    renderCard();
     await flushSettings();
 
-    fireEvent.click(screen.getByRole('button', { name: 'More details' }));
-    const disclaimer =
-      'Examples and explanations are AI-generated and may contain mistakes. Dictionary definitions are quoted from their source.';
-    expect(screen.queryByText(disclaimer)).not.toBeInTheDocument();
-
-    const tooltipButton = screen.getByRole('button', {
-      name: 'Content disclaimer',
-    });
-    fireEvent.mouseOver(tooltipButton);
-    const tooltip = await screen.findByRole('tooltip');
-    expect(tooltip).toHaveTextContent(disclaimer);
-    expect(within(container).getByRole('tooltip')).toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: 'Content disclaimer' }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText('Dutch')).not.toBeInTheDocument();
+    expect(screen.queryByText('English')).not.toBeInTheDocument();
   });
 });

@@ -4,6 +4,7 @@ import Dexie from 'dexie';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DB_NAME, getLocalDatabase } from '../src/lib/local-database';
 import { clearHistory, HISTORY_STORAGE_KEY, historyEntryIdentity, loadHistoryPage, recordHistory, removeHistoryEntry } from '../src/lib/history';
+import { LOOKUP_CONTRACT_VERSION, LOOKUP_PROMPT_VERSION } from '../src/lib/lookup-contract';
 import type { LookupResult } from '../src/lib/types';
 
 const snapshot = (word: string, senseId: string): LookupResult => ({
@@ -23,7 +24,9 @@ beforeEach(async () => {
       return Object.fromEntries(names.filter((key) => key in storage).map((key) => [key, storage[key]]));
     }),
     set: vi.fn(async (items: Record<string, unknown>) => { Object.assign(storage, items); }),
-    remove: vi.fn(async (key: string) => { delete storage[key]; }),
+    remove: vi.fn(async (keys: string | string[]) => {
+      for (const key of Array.isArray(keys) ? keys : [keys]) delete storage[key];
+    }),
   } } });
 });
 afterEach(async () => {
@@ -60,5 +63,48 @@ describe('durable history', () => {
     storage['lookup:v3:stale'] = { data: bank, targetLang: 'en', cachedAt: 1, expiresAt: Date.now() + 1000, contractVersion: 'lexical-v4', promptVersion: 'lexical-p1' };
     expect(await loadHistoryPage()).toEqual([]);
     expect(storage['vocabuild:history-cleared']).toBe(true);
+  });
+
+  it('removes matching lookup cache entries so deleted history cannot be backfilled', async () => {
+    const bank = snapshot('bank', 'sense:finance');
+    const house = snapshot('huis', 'sense:house');
+    await recordHistory('bank', 'en', bank);
+    await recordHistory('huis', 'en', house);
+    const envelope = (data: LookupResult) => ({
+      data,
+      targetLang: 'en',
+      cachedAt: Date.now() - 1000,
+      expiresAt: Date.now() + 60_000,
+      contractVersion: LOOKUP_CONTRACT_VERSION,
+      promptVersion: LOOKUP_PROMPT_VERSION,
+    });
+    storage['lookup:v3:bank-a'] = envelope(bank);
+    storage['lookup:v3:bank-b'] = envelope(bank);
+    storage['lookup:v3:huis'] = envelope(house);
+    storage['vocabuild:lookup-cache-index'] = {
+      'lookup:v3:bank-a': { expiresAt: Date.now() + 60_000, lastAccessedAt: 1, bytes: 10 },
+      'lookup:v3:bank-b': { expiresAt: Date.now() + 60_000, lastAccessedAt: 2, bytes: 10 },
+      'lookup:v3:huis': { expiresAt: Date.now() + 60_000, lastAccessedAt: 3, bytes: 10 },
+    };
+
+    const entries = await loadHistoryPage(50);
+    const bankEntry = entries.find((entry) => entry.word === 'bank');
+    expect(bankEntry).toBeDefined();
+    await removeHistoryEntry(historyEntryIdentity(bankEntry!));
+
+    expect(storage['lookup:v3:bank-a']).toBeUndefined();
+    expect(storage['lookup:v3:bank-b']).toBeUndefined();
+    expect(storage['lookup:v3:huis']).toBeDefined();
+    const index = storage['vocabuild:lookup-cache-index'] as Record<string, unknown>;
+    expect(index['lookup:v3:bank-a']).toBeUndefined();
+    expect(index['lookup:v3:bank-b']).toBeUndefined();
+    expect(index['lookup:v3:huis']).toBeDefined();
+
+    // Even if the IDB and migration markers disappear, the deleted word must
+    // not be resurrected by cache backfill while unrelated entries remain.
+    await getLocalDatabase().history.clear();
+    delete storage['vocabuild:history-idb-migrated'];
+    delete storage['vocabuild:history-cleared'];
+    expect((await loadHistoryPage(50)).map((entry) => entry.word)).toEqual(['huis']);
   });
 });

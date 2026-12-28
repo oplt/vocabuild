@@ -54,10 +54,12 @@ cp backend/.env.example backend/.env
 # For local, use AI_PROVIDER=local and a local AI_BASE_URL; the key is optional.
 
 cd backend
-uvicorn main:app --reload --port 8000
+uvicorn main:app --reload --host 127.0.0.1 --port 8000
 ```
 
-Endpoints: `GET /health`, `POST /lookup`, and interactive docs at `http://localhost:8000/docs`.
+Endpoints: `GET /health`, `POST /lookup`, and interactive docs at `http://127.0.0.1:8000/docs`.
+
+> **Trust boundary:** The optional backend binds to loopback (`127.0.0.1`) for local use only. CORS is not authentication. Do not bind to `0.0.0.0` or expose it beyond the trusted host without setting `BACKEND_API_KEY` (required on `POST /lookup` via `Authorization: Bearer <key>` or `X-API-Key: <key>` while `/health` remains open) and placing TLS, firewall rules, and rate limiting in front of it.
 
 ### Direct extension lookup vs optional backend
 

@@ -7,7 +7,6 @@ import json
 from types import SimpleNamespace
 
 import pytest
-
 from services import dictionary
 
 
@@ -28,8 +27,12 @@ class FakeWiktionary:
         self.status_code = status_code
         self.requested: list[str] = []
 
-    def get(self, url: str, headers: dict[str, str] | None = None,
-            timeout: float | None = None) -> FakeResponse:
+    def get(
+        self,
+        url: str,
+        headers: dict[str, str] | None = None,
+        timeout: float | None = None,
+    ) -> FakeResponse:
         title = url.rsplit("/", 1)[-1]
         self.requested.append(title)
         if self.status_code != 200:
@@ -43,7 +46,12 @@ def _section(language: str, *definitions: tuple[str, str]) -> dict[str, object]:
     grouped: dict[str, list[dict[str, str]]] = {}
     for part_of_speech, definition in definitions:
         grouped.setdefault(part_of_speech, []).append({"definition": definition})
-    return {language: [{"partOfSpeech": pos, "definitions": items} for pos, items in grouped.items()]}
+    return {
+        language: [
+            {"partOfSpeech": pos, "definitions": items}
+            for pos, items in grouped.items()
+        ]
+    }
 
 
 def _install(monkeypatch: pytest.MonkeyPatch, fake: FakeWiktionary) -> FakeWiktionary:
@@ -52,7 +60,9 @@ def _install(monkeypatch: pytest.MonkeyPatch, fake: FakeWiktionary) -> FakeWikti
     return fake
 
 
-def test_positive_cache_reuses_sections_without_refetch(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_positive_cache_reuses_sections_without_refetch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     fake = _install(
         monkeypatch,
         FakeWiktionary(_section("nl", ("noun", "sofa"), ("noun", "couch"))),
@@ -74,7 +84,9 @@ def test_missing_page_cached_briefly(monkeypatch: pytest.MonkeyPatch) -> None:
     assert fake.requested == ["no-such-word"]
 
 
-def test_network_failure_is_not_cached_as_missing(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_network_failure_is_not_cached_as_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     fake = FakeWiktionary({}, status_code=500)
     _install(monkeypatch, fake)
 
@@ -112,7 +124,9 @@ def test_missing_page_expires_on_short_ttl(monkeypatch: pytest.MonkeyPatch) -> N
     assert fake.requested == ["missing", "missing"]
 
 
-def test_expired_deadline_does_not_fetch_or_cache_missing_page(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_expired_deadline_does_not_fetch_or_cache_missing_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     clock = [10.0]
     monkeypatch.setattr(dictionary, "time", SimpleNamespace(monotonic=lambda: clock[0]))
     fake = _install(monkeypatch, FakeWiktionary({}))
@@ -139,7 +153,9 @@ def test_multi_title_prefetch_shares_deadline(monkeypatch: pytest.MonkeyPatch) -
     assert fake.requested == ["bank"]
 
 
-def test_lemma_network_failure_remains_incomplete(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_lemma_network_failure_remains_incomplete(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     def entries(word: str, language: str, deadline=None):
         if word == "huis":
             raise dictionary.DictionaryUnavailable("network outage")
@@ -150,7 +166,9 @@ def test_lemma_network_failure_remains_incomplete(monkeypatch: pytest.MonkeyPatc
         dictionary.lookup_word("huizen", "nl")
 
 
-def test_dictionary_failure_writes_safe_event(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+def test_dictionary_failure_writes_safe_event(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
     _install(monkeypatch, FakeWiktionary({}, status_code=500))
 
     with pytest.raises(dictionary.DictionaryUnavailable):
@@ -159,8 +177,12 @@ def test_dictionary_failure_writes_safe_event(monkeypatch: pytest.MonkeyPatch, t
     path = tmp_path / "logs.txt"
     if not path.exists():
         pytest.fail("Expected backend dictionary events in logs.txt")
-    events = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
-    event = next(event for event in events if event["event"] == "dictionary_request_failed")
+    events = [
+        json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()
+    ]
+    event = next(
+        event for event in events if event["event"] == "dictionary_request_failed"
+    )
     assert event["error_code"] == "dictionary_unavailable"
     assert event["http_status"] == 500
     raw = path.read_text(encoding="utf-8")

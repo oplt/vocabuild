@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from datetime import datetime
 import importlib
 import json
+from datetime import datetime
 
 import pytest
 
@@ -58,7 +58,7 @@ def test_log_event_writes_structured_json_lines(tmp_path, monkeypatch):
     assert event["example_count"] == 5
     assert event["attempt"] == 1
     assert event["duration_ms"] == 12.5
-    assert datetime.fromisoformat(event["timestamp"].replace("Z", "+00:00")).tzinfo is not None
+    assert datetime.fromisoformat(event["timestamp"]).tzinfo is not None
 
 
 def test_correlation_context_links_nested_events(tmp_path):
@@ -79,15 +79,17 @@ def test_correlation_context_links_nested_events(tmp_path):
         )
 
     events = _read_events(path)
-    assert [event["correlation_id"] for event in events] == [correlation_id, correlation_id]
+    assert [event["correlation_id"] for event in events] == [
+        correlation_id,
+        correlation_id,
+    ]
 
 
 def test_nested_correlation_context_reuses_existing_id(tmp_path):
     logger = _load_logger()
 
-    with logger.correlation_context() as outer:
-        with logger.correlation_context() as inner:
-            assert inner == outer
+    with logger.correlation_context() as outer, logger.correlation_context() as inner:
+        assert inner == outer
 
 
 def test_events_outside_context_do_not_reuse_worker_correlation(tmp_path):

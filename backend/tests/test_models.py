@@ -1,6 +1,6 @@
 import pytest
-from pydantic import ValidationError
 from models import LookupRequest
+from pydantic import ValidationError
 
 
 def test_lookup_normalizes_apostrophe():

@@ -30,8 +30,12 @@ logger = logging.getLogger(__name__)
 # definitions from a different language.
 SUPPORTED_SOURCE_LANGUAGES: frozenset[str] = frozenset(get_args(TargetLang))
 
-WIKTIONARY_DEFINITION_URL = "https://en.wiktionary.org/api/rest_v1/page/definition/{word}"
-DEFAULT_USER_AGENT = "Vocabuild/1.0 (Multilingual vocabulary browser extension; local development)"
+WIKTIONARY_DEFINITION_URL = (
+    "https://en.wiktionary.org/api/rest_v1/page/definition/{word}"
+)
+DEFAULT_USER_AGENT = (
+    "Vocabuild/1.0 (Multilingual vocabulary browser extension; local development)"
+)
 HTTP_TIMEOUT_SECONDS = 4.0
 MAX_MEANINGS = 6
 MAX_DEFINITION_CHARS = 600
@@ -78,6 +82,7 @@ _FORM_OF_RE = re.compile(
     r"[^.;:]*?\bof\s+([^\s:,;()\[\]]+)",
     re.IGNORECASE,
 )
+
 
 @dataclass(frozen=True)
 class _WiktionaryEntry:
@@ -140,7 +145,9 @@ def _parse_wiktionary_payload(payload: Any) -> dict[str, tuple[_WiktionaryEntry,
                 continue
 
             part_of_speech = raw_entry.get("partOfSpeech")
-            pos = _shorten_pos(part_of_speech if isinstance(part_of_speech, str) else "unknown")
+            pos = _shorten_pos(
+                part_of_speech if isinstance(part_of_speech, str) else "unknown"
+            )
 
             raw_definitions = raw_entry.get("definitions")
             if not isinstance(raw_definitions, list):
@@ -158,7 +165,9 @@ def _parse_wiktionary_payload(payload: Any) -> dict[str, tuple[_WiktionaryEntry,
                     definitions.append(cleaned)
 
             if definitions:
-                entries.append(_WiktionaryEntry(part_of_speech=pos, definitions=definitions))
+                entries.append(
+                    _WiktionaryEntry(part_of_speech=pos, definitions=definitions)
+                )
 
         if entries:
             sections[language.casefold()] = tuple(entries)
@@ -191,7 +200,7 @@ class _DictionaryCache:
         max_entries: int = DICTIONARY_MAX_ENTRIES,
         max_bytes: int = DICTIONARY_MAX_BYTES,
     ) -> None:
-        self._entries: "OrderedDict[str, _CacheEntry]" = OrderedDict()
+        self._entries: OrderedDict[str, _CacheEntry] = OrderedDict()
         self._max_entries = max_entries
         self._max_bytes = max_bytes
         # Sentinel returned by :meth:`get` when a title is not cached, distinct
@@ -284,13 +293,15 @@ def _fetch_wiktionary_sections(
         cached = _dictionary_cache.get(title, time.monotonic())
         if cached is not _dictionary_cache._NOT_CACHED:
             return cached or {}
-        pending = _pending.get(title)
-        owner = pending is None
-        if owner:
-            pending = Future()
+        existing = _pending.get(title)
+        if existing is None:
+            pending: Future[dict[str, list[dict[str, object]]]] = Future()
             _pending[title] = pending
+            owner = True
+        else:
+            pending = existing
+            owner = False
 
-    assert pending is not None
     if not owner:
         try:
             return pending.result(timeout=_remaining(deadline))
@@ -315,7 +326,9 @@ def _fetch_wiktionary_sections(
             try:
                 sections = _parse_wiktionary_payload(response.json())
             except ValueError as exc:
-                raise DictionaryUnavailable(f"Wiktionary returned invalid JSON: {exc}") from exc
+                raise DictionaryUnavailable(
+                    f"Wiktionary returned invalid JSON: {exc}"
+                ) from exc
         with _cache_lock:
             _dictionary_cache.set(title, sections or None, time.monotonic())
         pending.set_result(sections)
@@ -364,7 +377,9 @@ def _candidate_titles(word: str) -> list[str]:
     return [key]
 
 
-def _get_entries(word: str, language: str, deadline: float | None = None) -> tuple[_WiktionaryEntry, ...]:
+def _get_entries(
+    word: str, language: str, deadline: float | None = None
+) -> tuple[_WiktionaryEntry, ...]:
     for title in _candidate_titles(word):
         entries = _fetch_wiktionary_sections(title, deadline).get(language, ())
         if entries:
@@ -398,7 +413,9 @@ def _resolve_wiktionary_meanings(
         lemma = _extract_lemma(definitions)
         if lemma:
             lemma_entries = _get_entries(lemma, language, deadline)
-            matching = [c for c in lemma_entries if c.part_of_speech == entry.part_of_speech]
+            matching = [
+                c for c in lemma_entries if c.part_of_speech == entry.part_of_speech
+            ]
             resolved = [d for c in (matching or lemma_entries) for d in c.definitions]
             if resolved:
                 # Show the base form, which is what a learner needs to remember.
@@ -422,7 +439,9 @@ def _resolve_wiktionary_meanings(
     return meanings
 
 
-def lookup_word(word: str, language: str, deadline: float | None = None) -> list[Meaning]:
+def lookup_word(
+    word: str, language: str, deadline: float | None = None
+) -> list[Meaning]:
     """Return up to six meanings for a word in its detected source language.
 
     ``language`` is the ISO 639-1 code reported by the model; it is never
@@ -435,7 +454,9 @@ def lookup_word(word: str, language: str, deadline: float | None = None) -> list
     if not query or code not in SUPPORTED_SOURCE_LANGUAGES:
         return []
 
-    return _resolve_wiktionary_meanings(_get_entries(query, code, deadline), code, deadline)
+    return _resolve_wiktionary_meanings(
+        _get_entries(query, code, deadline), code, deadline
+    )
 
 
 def close_client() -> None:

@@ -6,7 +6,6 @@ import {
   Card,
   Collapse,
   IconButton,
-  Tooltip,
   Typography,
   useMediaQuery,
 } from "@mui/material";
@@ -18,7 +17,6 @@ import {
   Check,
   ChevronDown,
   Copy,
-  Info,
   Pin,
   PinOff,
   Sparkles,
@@ -54,7 +52,7 @@ function languageMeta(code: string | undefined, fallbackName?: string) {
   );
 }
 
-function LanguagePair({ from, to }: { from: string; to: string }) {
+export function LanguagePair({ from, to }: { from: string; to: string }) {
   const source = languageMeta(from);
   const target = languageMeta(to, to);
   return (
@@ -64,10 +62,11 @@ function LanguagePair({ from, to }: { from: string; to: string }) {
       sx={{
         display: "flex",
         alignItems: "center",
-        gap: 0.75,
+        gap: 0.5,
         color: "text.secondary",
         lineHeight: 1.4,
         minWidth: 0,
+        whiteSpace: "nowrap",
       }}
     >
       <span>
@@ -83,7 +82,7 @@ function LanguagePair({ from, to }: { from: string; to: string }) {
   );
 }
 
-const CONTENT_DISCLAIMER =
+export const CONTENT_DISCLAIMER =
   "Examples and explanations are AI-generated and may contain mistakes. Dictionary definitions are quoted from their source.";
 
 const iconButtonSx = {
@@ -98,7 +97,6 @@ const iconButtonSx = {
 interface WordCardFrameProps {
   word: string;
   lang?: string;
-  targetLang?: string;
   /** Small line under the headword, e.g. "verb · B2 · /ˌoːvərˈʋeːɣə(n)/". */
   meta?: ReactNode;
   onClose: () => void;
@@ -123,7 +121,6 @@ interface WordCardFrameProps {
 export function WordCardFrame({
   word,
   lang = "nl",
-  targetLang = "en",
   meta,
   onClose,
   saved = false,
@@ -183,26 +180,14 @@ export function WordCardFrame({
       }}
     >
       <Box sx={{ flexShrink: 0, px: 2, pt: 1.25 }}>
-        <Box sx={{ display: "flex", alignItems: "center", gap: 0.5 }}>
-          <Box sx={{ flex: 1, minWidth: 0 }}>
-            <LanguagePair from={lang} to={targetLang} />
-          </Box>
-
-          <Tooltip
-            title={CONTENT_DISCLAIMER}
-            arrow
-            PopperProps={{ disablePortal: true }}
-          >
-            <IconButton
-              type="button"
-              size="small"
-              aria-label="Content disclaimer"
-              sx={{ ...iconButtonSx, color: "text.secondary" }}
-            >
-              <Info size={18} strokeWidth={2} aria-hidden="true" />
-            </IconButton>
-          </Tooltip>
-
+        <Box
+          sx={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "flex-end",
+            gap: 0.5,
+          }}
+        >
           {onTogglePin ? (
             <IconButton
               type="button"
@@ -562,7 +547,14 @@ function CopyButton({ text }: { text: string }) {
         }
         title={copied ? "Copied" : "Copy"}
         onClick={handleCopy}
-        sx={iconButtonSx}
+        sx={{
+          flexShrink: 0,
+          width: 28,
+          height: 28,
+          borderRadius: "8px",
+          color: "text.primary",
+          "&:hover": { color: "text.primary", bgcolor: "action.hover" },
+        }}
       >
         {copied ? (
           <Check size={16} strokeWidth={2} aria-hidden="true" />
@@ -621,7 +613,7 @@ function ExampleSentences({
         p: 0,
         display: "flex",
         flexDirection: "column",
-        gap: 1.5,
+        gap: 1.125,
       }}
     >
       {examples.map((example, index) => {
@@ -678,10 +670,10 @@ function ExampleSentences({
               component="p"
               lang={translationLanguage}
               sx={{
-                mt: 0.25,
+                mt: 0,
                 color: "text.primary",
                 fontSize: 13,
-                lineHeight: 1.6,
+                lineHeight: 1.35,
                 overflowWrap: "anywhere",
               }}
             >
@@ -781,6 +773,10 @@ export interface WordCardProps {
   onTogglePin?: () => void;
   onMoreExamples?: () => void;
   moreExamplesLoading?: boolean;
+  /** Render inline inside an expandable drawer item without outer dialog/card chrome. */
+  embedded?: boolean;
+  /** Show the headword pronunciation button in the embedded card header. */
+  showHeadwordSpeak?: boolean;
 }
 
 export function WordCard({
@@ -800,6 +796,8 @@ export function WordCard({
   onTogglePin,
   onMoreExamples,
   moreExamplesLoading = false,
+  embedded = false,
+  showHeadwordSpeak = true,
 }: WordCardProps) {
   const [exploreOpen, setExploreOpen] = useState(false);
   const exploreId = useId();
@@ -926,79 +924,58 @@ export function WordCard({
     </Button>
   );
 
-  return (
-    <WordCardFrame
-      word={data.word}
-      lang={data.language}
-      targetLang={targetLang}
-      meta={meta || undefined}
-      onClose={onClose}
-      saved={isSaved}
-      onToggleSave={onToggleSave}
-      pinned={isPinned}
-      onTogglePin={handleTogglePin}
-      cardRef={cardRef}
-      maxHeight={maxHeight}
-      footer={
-        !onToggleSave ? (
-          <Typography variant="caption" component="p" sx={{ lineHeight: 1.5 }}>
-            {saved
-              ? "Saved to your vocabulary"
-              : "Saving is unavailable in this view."}
-          </Typography>
-        ) : undefined
-      }
-      pronunciationRate={pronunciationRate}
-      autoPlayPronunciation={autoPlayPronunciation && pronunciationReady}
-    >
-      <Box component="section" aria-label="Meaning in context">
-        {gloss ? (
-          <Box
-            sx={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: 1,
-              mt: 0.25,
-            }}
-          >
-            <Typography
-              variant="h6"
-              component="p"
-              lang={targetLang}
+  const cardBody = (
+    <>
+      {!embedded ? (
+        <Box component="section" aria-label="Meaning in context">
+          {gloss ? (
+            <Box
               sx={{
-                flex: 1,
-                minWidth: 0,
-                fontSize: "1rem",
-                fontWeight: 200,
-                lineHeight: 1.35,
-                overflowWrap: "anywhere",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 1,
+                mt: 0.25,
               }}
             >
-              {gloss}
-            </Typography>
-            <SourceTag
-              kind={glossProvenance}
-              label={
-                glossProvenance === "ai"
-                  ? "AI translation"
-                  : sources || "Dictionary"
-              }
-            />
-          </Box>
-        ) : null}
+              <Typography
+                variant="h6"
+                component="p"
+                lang={targetLang}
+                sx={{
+                  flex: 1,
+                  minWidth: 0,
+                  fontSize: "1rem",
+                  fontWeight: 200,
+                  lineHeight: 1.35,
+                  overflowWrap: "anywhere",
+                }}
+              >
+                {gloss}
+              </Typography>
+              <SourceTag
+                kind={glossProvenance}
+                label={
+                  glossProvenance === "ai"
+                    ? "AI translation"
+                    : sources || "Dictionary"
+                }
+              />
+            </Box>
+          ) : null}
 
-        {!gloss && !explanation ? (
-          <Typography
-            variant="body2"
-            color="text.secondary"
-            sx={{ mt: 0.5, lineHeight: 1.5 }}
-          >
-            No short meaning is available. Open the details below for more
-            information.
-          </Typography>
-        ) : null}
-      </Box>
+          {!gloss && !explanation ? (
+            <Typography
+              variant="body2"
+              color="text.secondary"
+              sx={{ mt: 0.5, lineHeight: 1.5 }}
+            >
+              No short meaning is available. Open the details below for more
+              information.
+            </Typography>
+          ) : null}
+        </Box>
+      ) : null}
 
       {!data.lexical ? (
         <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
@@ -1023,25 +1000,33 @@ export function WordCard({
           >
             Original context
           </Typography>
-          <Typography
-            variant="body1"
-            component="blockquote"
-            lang={data.language}
+          <Box
             sx={{
-              m: 0,
-              mt: 0.75,
-              lineHeight: 1.6,
-              fontSize: "1rem",
-              color: "text.primary",
-              overflowWrap: "anywhere",
+              display: "flex",
+              alignItems: "center",
+              gap: 0.25,
+              mt: 0.5,
             }}
           >
-            <HighlightedSentence
-              sentence={context.sentence}
-              term={context.selectedText ?? data.word}
-            />
-          </Typography>
-          <Box sx={{ display: "flex", justifyContent: "flex-end", mt: 0.5 }}>
+            <Typography
+              variant="body1"
+              component="blockquote"
+              lang={data.language}
+              sx={{
+                flex: 1,
+                minWidth: 0,
+                m: 0,
+                lineHeight: 1.6,
+                fontSize: "1rem",
+                color: "text.primary",
+                overflowWrap: "anywhere",
+              }}
+            >
+              <HighlightedSentence
+                sentence={context.sentence}
+                term={context.selectedText ?? data.word}
+              />
+            </Typography>
             <SpeakButton
               text={context.sentence}
               label="Listen to the original sentence"
@@ -1056,10 +1041,10 @@ export function WordCard({
               component="p"
               lang={targetLang}
               sx={{
-                mt: 0.75,
+                mt: 0,
                 color: "text.primary",
                 fontSize: 13,
-                lineHeight: 1.6,
+                lineHeight: 1.35,
               }}
             >
               {context.translation}
@@ -1270,6 +1255,95 @@ export function WordCard({
           </Box>
         </Collapse>
       </Box>
+    </>
+  );
+
+  if (embedded) {
+    return (
+      <Box
+        ref={cardRef}
+        sx={{
+          display: "flex",
+          flexDirection: "column",
+          gap: 1,
+          pt: 0.5,
+          "& .MuiButton-root": { textTransform: "none", borderRadius: "10px" },
+        }}
+      >
+        {showHeadwordSpeak ? (
+          <Box
+            sx={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "flex-end",
+              gap: 0.25,
+            }}
+          >
+            <SpeakButton
+              text={data.word}
+              label="Listen to this word"
+              lang={data.language}
+              rate={pronunciationRate}
+              autoPlay={autoPlayPronunciation && pronunciationReady}
+            />
+          </Box>
+        ) : null}
+
+        {cardBody}
+
+        {onToggleSave ? (
+          <Box sx={{ pt: 1, borderTop: "1px solid", borderColor: "divider" }}>
+            <Button
+              type="button"
+              fullWidth
+              disableElevation
+              variant={isSaved ? "outlined" : "contained"}
+              aria-pressed={isSaved}
+              aria-label={isSaved ? "Remove saved word" : "Save word"}
+              title={
+                isSaved
+                  ? "Remove this word from saved vocabulary"
+                  : "Save to your vocabulary"
+              }
+              onClick={onToggleSave}
+              startIcon={
+                isSaved ? <BookmarkCheck size={18} /> : <BookmarkPlus size={18} />
+              }
+              sx={{ minHeight: 40, fontWeight: 700 }}
+            >
+              {isSaved ? "Saved · Undo" : "Save word"}
+            </Button>
+          </Box>
+        ) : null}
+      </Box>
+    );
+  }
+
+  return (
+    <WordCardFrame
+      word={data.word}
+      lang={data.language}
+      meta={meta || undefined}
+      onClose={onClose}
+      saved={isSaved}
+      onToggleSave={onToggleSave}
+      pinned={isPinned}
+      onTogglePin={handleTogglePin}
+      cardRef={cardRef}
+      maxHeight={maxHeight}
+      footer={
+        !onToggleSave ? (
+          <Typography variant="caption" component="p" sx={{ lineHeight: 1.5 }}>
+            {saved
+              ? "Saved to your vocabulary"
+              : "Saving is unavailable in this view."}
+          </Typography>
+        ) : undefined
+      }
+      pronunciationRate={pronunciationRate}
+      autoPlayPronunciation={autoPlayPronunciation && pronunciationReady}
+    >
+      {cardBody}
     </WordCardFrame>
   );
 }

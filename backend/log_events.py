@@ -2,29 +2,34 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager
-from contextvars import ContextVar
-from datetime import datetime, timezone
 import json
 import logging
 import math
 import os
-from pathlib import Path
 import re
 import threading
-from typing import Iterator
 import uuid
-
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from datetime import UTC, datetime
+from pathlib import Path
 
 DEFAULT_LOG_PATH = Path(__file__).resolve().parent.parent / "logs.txt"
-_correlation_id: ContextVar[str | None] = ContextVar("vocabuild_correlation_id", default=None)
+_correlation_id: ContextVar[str | None] = ContextVar(
+    "vocabuild_correlation_id", default=None
+)
 _write_lock = threading.Lock()
 _console = logging.getLogger(__name__)
 
 # Only these fields may be written. Values must also have a safe shape; this
 # prevents an accidentally passed URL, word, or raw error from reaching disk.
-_STRING_FIELDS = frozenset({"provider", "target_language", "source_language", "error_code"})
-_INTEGER_FIELDS = frozenset({"example_count", "meaning_count", "attempt", "http_status"})
+_STRING_FIELDS = frozenset(
+    {"provider", "target_language", "source_language", "error_code"}
+)
+_INTEGER_FIELDS = frozenset(
+    {"example_count", "meaning_count", "attempt", "http_status"}
+)
 _FLOAT_FIELDS = frozenset({"duration_ms"})
 _BOOLEAN_FIELDS = frozenset({"cache_hit"})
 _SAFE_STRING = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
@@ -89,9 +94,11 @@ def log_event(
     **fields: object,
 ) -> None:
     """Append one safe event without allowing logging to break a lookup."""
-    safe_correlation_id = _safe_string(correlation_id) if correlation_id is not None else None
+    safe_correlation_id = (
+        _safe_string(correlation_id) if correlation_id is not None else None
+    )
     record = {
-        "timestamp": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "timestamp": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
         "level": level,
         "event": event,
         "entry_point": entry_point,
@@ -104,7 +111,9 @@ def log_event(
         with _write_lock:
             path.parent.mkdir(parents=True, exist_ok=True)
             with path.open("a", encoding="utf-8") as stream:
-                stream.write(json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n")
+                stream.write(
+                    json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n"
+                )
     except (OSError, ValueError) as error:
         # Do not include the path or exception message in development logs.
         _console.warning("Development log write failed (%s)", type(error).__name__)

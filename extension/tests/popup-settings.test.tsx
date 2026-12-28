@@ -61,16 +61,16 @@ describe('popup settings navigation', () => {
     })
   })
 
-  it('opens recent lookups in the dashboard without requesting the in-page drawer', async () => {
+  it('opens recent lookups in the in-page word drawer', async () => {
     render(<Popup />)
     fireEvent.click(await screen.findByRole('button', {name: 'Recent lookups'}))
 
-    await waitFor(() => expect(chrome.tabs.create).toHaveBeenCalledWith({
-      url: 'chrome-extension://test/dashboard.html?page=history',
-    }))
-    expect(chrome.runtime.sendMessage).not.toHaveBeenCalledWith(
-      expect.objectContaining({type: 'OPEN_HISTORY_DRAWER'}),
-    )
+    await waitFor(() => expect(chrome.tabs.sendMessage).toHaveBeenCalledWith(
+      42,
+      {type: 'OPEN_WORD_DRAWER'},
+    ))
+    expect(chrome.tabs.create).not.toHaveBeenCalled()
+    expect(window.close).toHaveBeenCalledOnce()
   })
 
   it('places page actions in the header as icon-only buttons', async () => {

@@ -5,8 +5,9 @@ from __future__ import annotations
 import threading
 import time
 from collections import OrderedDict
+from collections.abc import Callable
 from concurrent.futures import Future
-from typing import Callable, TypeVar
+from typing import TypeVar
 
 T = TypeVar("T")
 
@@ -18,8 +19,12 @@ class LookupCache:
         self._lock = threading.Lock()
         self._max_entries = max_entries
 
-    def run(self, key: str, produce: Callable[[], tuple[T, float]],
-            wait_timeout: float | None = None) -> T:
+    def run(
+        self,
+        key: str,
+        produce: Callable[[], tuple[T, float]],
+        wait_timeout: float | None = None,
+    ) -> T:
         """Return a fresh copy from a hit or share a complete in-flight miss."""
         with self._lock:
             cached = self._entries.get(key)
@@ -27,13 +32,15 @@ class LookupCache:
                 self._entries.move_to_end(key)
                 return cached[1].model_copy(deep=True)
             self._entries.pop(key, None)
-            pending = self._pending.get(key)
-            owner = pending is None
-            if owner:
-                pending = Future()
+            existing = self._pending.get(key)
+            if existing is None:
+                pending: Future[T] = Future()
                 self._pending[key] = pending
+                owner = True
+            else:
+                pending = existing
+                owner = False
 
-        assert pending is not None
         if not owner:
             return pending.result(timeout=wait_timeout).model_copy(deep=True)
 

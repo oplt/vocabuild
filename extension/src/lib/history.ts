@@ -1,9 +1,12 @@
 import { isLookupResult } from './api';
+import { removeLookupCacheForHistoryIdentity } from './lookup-cache';
 import { LOOKUP_CONTRACT_VERSION, LOOKUP_PROMPT_VERSION } from './lookup-contract';
 import { hasIndexedDb, getLocalDatabase, type HistoryRow } from './local-database';
 import { isTargetLang } from './settings';
-import { buildLookupIdentityKey, resolveSenseId } from './word-identity';
+import { historyEntryIdentity, resolveSenseId } from './word-identity';
 import type { HistoryEntry, LookupResult, TargetLang } from './types';
+
+export { historyEntryIdentity, normalizeHistoryWordKey } from './word-identity';
 
 export const HISTORY_STORAGE_KEY = 'vocabuild:history';
 const MAX_HISTORY_ENTRIES = 1000;
@@ -14,32 +17,6 @@ export const HISTORY_REVISION_KEY = 'vocabuild:history-revision';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-export function normalizeHistoryWordKey(word: string): string {
-  return word.trim().toLocaleLowerCase('nl-NL');
-}
-
-/** Identity key for a history entry: source lang + word + target lang + sense. */
-export function historyEntryIdentity(entry: {
-  word: string;
-  targetLang: TargetLang;
-  result?: LookupResult;
-  sourceLanguage?: string;
-  senseId?: string;
-  identityKey?: string;
-}): string {
-  if (entry.identityKey?.startsWith('["history-v4"')) return entry.identityKey;
-  const source = entry.sourceLanguage || entry.result?.language || '';
-  const sense = entry.senseId || (entry.result
-    ? entry.result.lexical || entry.result.senseId
-      ? resolveSenseId(entry.result)
-      : buildLookupIdentityKey(entry.result, entry.targetLang)
-    : entry.identityKey || '');
-  return JSON.stringify([
-    'history-v4', source.normalize('NFC').trim().toLocaleLowerCase(),
-    normalizeHistoryWordKey(entry.word), entry.targetLang, sense,
-  ]);
 }
 
 function toHistoryEntry(value: unknown): HistoryEntry | null {
@@ -463,12 +440,14 @@ export function removeHistoryEntry(identityKey: string): Promise<void> {
     if (hasIndexedDb()) {
       await migrateStorageToIdb();
       await idbRemoveEntry(identityKey);
+      await removeLookupCacheForHistoryIdentity(identityKey);
       await publishRevision();
       return;
     }
     const stored = await chrome.storage.local.get(HISTORY_STORAGE_KEY);
     const current = parseHistoryEntries(stored[HISTORY_STORAGE_KEY]);
     await storageWriteHistory(current.filter((entry) => historyEntryIdentity(entry) !== identityKey));
+    await removeLookupCacheForHistoryIdentity(identityKey);
   });
 }
 

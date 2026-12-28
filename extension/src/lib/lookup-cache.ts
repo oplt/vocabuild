@@ -1,6 +1,7 @@
 import { isLookupResult } from './api';
 import { aiMetrics } from './ai-metrics';
 import type { LookupResult, TargetLang } from './types';
+import { historyEntryIdentity } from './word-identity';
 
 import { LOOKUP_CONTRACT_VERSION, LOOKUP_PROMPT_VERSION } from './lookup-contract';
 export { LOOKUP_CONTRACT_VERSION, LOOKUP_PROMPT_VERSION } from './lookup-contract';
@@ -417,6 +418,60 @@ export async function pruneExpiredLookupCache(): Promise<void> {
       }
     } catch (error) {
       console.warn('[Vocabuild] Could not prune the lookup cache.', error);
+    }
+  });
+}
+
+// ---------------------------------------------------------------------------
+// History deletion — removes every cache envelope belonging to an entry.
+// ---------------------------------------------------------------------------
+
+function envelopeHistoryIdentity(
+  key: string,
+  raw: unknown,
+): string | null {
+  if (!key.startsWith('lookup:v3:') || !isCacheEnvelope(raw)) return null;
+  return historyEntryIdentity({
+    word: raw.data.word,
+    targetLang: raw.targetLang,
+    result: raw.data,
+  });
+}
+
+export function removeLookupCacheForHistoryIdentity(
+  historyIdentity: string,
+): Promise<void> {
+  return enqueueCacheMutation(async () => {
+    try {
+      const all = await chrome.storage.local.get(null);
+      const matchedKeys = new Set<string>();
+      for (const [key, value] of Object.entries(all)) {
+        if (envelopeHistoryIdentity(key, value) === historyIdentity) {
+          matchedKeys.add(key);
+        }
+      }
+      for (const key of memoryCache.keys()) {
+        const entry = memoryCache.get(key);
+        if (entry && envelopeHistoryIdentity(key, entry.envelope) === historyIdentity) {
+          matchedKeys.add(key);
+        }
+      }
+      if (matchedKeys.size === 0) return;
+
+      const keys = [...matchedKeys];
+      const index = await readCacheIndexUnlocked();
+      let indexChanged = false;
+      for (const key of keys) {
+        memoryDelete(key);
+        if (key in index) {
+          delete index[key];
+          indexChanged = true;
+        }
+      }
+      await removeStorage(keys);
+      if (indexChanged) await writeCacheIndexUnlocked(index);
+    } catch (error) {
+      console.warn('[Vocabuild] Could not remove lookup cache entry for history delete.', error);
     }
   });
 }

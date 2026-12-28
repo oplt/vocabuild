@@ -14,13 +14,20 @@ import json
 from concurrent.futures import Future
 from urllib.parse import unquote
 
+import main
 import pytest
 from fastapi.testclient import TestClient
-
-import main
-from models import DEFAULT_EXAMPLE_LABELS, Example, LookupSenseResponse, LexicalSense, GeneratedEntry, Meaning, VerbForm
-from services import dictionary, lookup_service
+from models import (
+    DEFAULT_EXAMPLE_LABELS,
+    Example,
+    GeneratedEntry,
+    LexicalSense,
+    LookupSenseResponse,
+    Meaning,
+    VerbForm,
+)
 from providers import ProviderError
+from services import dictionary, lookup_service
 
 
 class FakeResponse:
@@ -36,14 +43,20 @@ class FakeWiktionary:
     """Stands in for the shared httpx client used by ``services.dictionary``."""
 
     def __init__(
-        self, pages: dict[str, dict[str, list[dict[str, object]]]], status_code: int = 200
+        self,
+        pages: dict[str, dict[str, list[dict[str, object]]]],
+        status_code: int = 200,
     ) -> None:
         self.pages = pages
         self.status_code = status_code
         self.requested: list[str] = []
 
-    def get(self, url: str, headers: dict[str, str] | None = None,
-            timeout: float | None = None) -> FakeResponse:
+    def get(
+        self,
+        url: str,
+        headers: dict[str, str] | None = None,
+        timeout: float | None = None,
+    ) -> FakeResponse:
         title = unquote(url.rsplit("/", 1)[-1])
         self.requested.append(title)
         if self.status_code != 200:
@@ -90,9 +103,13 @@ def _generated(
     return LookupSenseResponse(
         source_language=source_language,
         lexical=LexicalSense(
-            lemma=lemma or "gezellig", unit="gezellig", unit_kind="word",
-            part_of_speech="adjective", definition="Pleasant and sociable.",
-            equivalents=["cosy", "sociable"], candidate_id=None,
+            lemma=lemma or "gezellig",
+            unit="gezellig",
+            unit_kind="word",
+            part_of_speech="adjective",
+            definition="Pleasant and sociable.",
+            equivalents=["cosy", "sociable"],
+            candidate_id=None,
         ),
         sense_note="Convivial, pleasant atmosphere.",
         entry=GeneratedEntry(cefr="B1"),
@@ -107,11 +124,15 @@ def _generated(
     )
 
 
-def mock_groq(monkeypatch: pytest.MonkeyPatch, generated: LookupSenseResponse) -> list[str]:
+def mock_groq(
+    monkeypatch: pytest.MonkeyPatch, generated: LookupSenseResponse
+) -> list[str]:
     """Mock Groq and return the list of words it was asked about."""
     words: list[str] = []
 
-    def fake_generate(word, sentence, target_lang, context="", example_count=5, request_deadline=None):
+    def fake_generate(
+        word, sentence, target_lang, context="", example_count=5, request_deadline=None
+    ):
         words.append(word)
         return generated
 
@@ -127,7 +148,9 @@ def _lookup_payload(word: str = "gezellig") -> dict[str, str]:
     }
 
 
-def test_health_reports_configuration(client: TestClient, monkeypatch: pytest.MonkeyPatch):
+def test_health_reports_configuration(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
     monkeypatch.setattr(lookup_service, "is_configured", lambda: True)
     monkeypatch.setattr(lookup_service, "get_model_name", lambda: "test-model")
 
@@ -165,7 +188,9 @@ def test_lookup_returns_generated_examples_and_meanings(
     assert body["senseNote"] == "Convivial, pleasant atmosphere."
     assert body["lexical"]["partOfSpeech"] == "adjective"
     assert body["entry"]["cefr"] == "B1"
-    assert [example["label"] for example in body["examples"]] == list(DEFAULT_EXAMPLE_LABELS)
+    assert [example["label"] for example in body["examples"]] == list(
+        DEFAULT_EXAMPLE_LABELS
+    )
     # Only Dutch definitions, and the part of speech used in the sentence first.
     assert [meaning["definition"] for meaning in body["meanings"]] == [
         "Pleasant and sociable.",
@@ -214,7 +239,9 @@ def test_lookup_passes_request_fields_to_groq(
 ):
     captured: dict[str, object] = {}
 
-    def fake_generate(word, sentence, target_lang, context="", example_count=5, request_deadline=None):
+    def fake_generate(
+        word, sentence, target_lang, context="", example_count=5, request_deadline=None
+    ):
         captured.update(
             word=word, sentence=sentence, target_lang=target_lang, context=context
         )
@@ -235,7 +262,9 @@ def test_lookup_passes_request_fields_to_groq(
     }
 
 
-def test_lookup_accepts_word_only_request(client: TestClient, monkeypatch: pytest.MonkeyPatch):
+def test_lookup_accepts_word_only_request(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
     mock_groq(monkeypatch, _generated("nl"))
 
     response = client.post(
@@ -248,7 +277,10 @@ def test_lookup_accepts_word_only_request(client: TestClient, monkeypatch: pytes
 
 def test_lookup_rejects_invalid_body(client: TestClient):
     assert client.post("/lookup", json={"word": "", "sentence": "x"}).status_code == 422
-    assert client.post("/lookup", json={"word": "123", "sentence": "123"}).status_code == 422
+    assert (
+        client.post("/lookup", json={"word": "123", "sentence": "123"}).status_code
+        == 422
+    )
     assert (
         client.post(
             "/lookup", json={"word": "hello", "sentence": "hello", "target_lang": "xx"}
@@ -296,7 +328,9 @@ def test_lookup_caches_complete_results(
     monkeypatch: pytest.MonkeyPatch,
 ):
     words = mock_groq(monkeypatch, _generated("nl"))
-    wiktionary.pages["gezellig"] = {"nl": section(("adjective", "Pleasant and sociable."))}
+    wiktionary.pages["gezellig"] = {
+        "nl": section(("adjective", "Pleasant and sociable."))
+    }
 
     first = client.post("/lookup", json=_lookup_payload())
     second = client.post("/lookup", json=_lookup_payload())
@@ -349,7 +383,9 @@ def test_lookup_uses_only_the_detected_language_section(
     assert response.status_code == 200
     body = response.json()
     assert body["language"] == language
-    assert [meaning["definition"] for meaning in body["meanings"]] == expected_definitions
+    assert [
+        meaning["definition"] for meaning in body["meanings"]
+    ] == expected_definitions
 
 
 def test_lookup_returns_no_meanings_when_the_language_section_is_missing(
@@ -395,7 +431,9 @@ def test_lookup_submits_language_specific_dictionary_to_pool(
     def fake_prefetch(word: str, deadline: float | None = None) -> None:
         return None
 
-    def fake_lookup(word: str, language: str, deadline: float | None = None) -> list[Meaning]:
+    def fake_lookup(
+        word: str, language: str, deadline: float | None = None
+    ) -> list[Meaning]:
         lookup_calls.append((word, language, in_pool))
         return [
             Meaning(
@@ -413,7 +451,7 @@ def test_lookup_submits_language_specific_dictionary_to_pool(
             in_pool = True
             try:
                 result = fn(*args)
-            except Exception as error:
+            except Exception as error:  # noqa: BLE001 - mimic ThreadPoolExecutor
                 future: Future = Future()
                 future.set_exception(error)
                 return future
@@ -476,7 +514,10 @@ def test_lookup_writes_correlated_safe_logs(
     assert response.status_code == 200
     events = _read_log_events(tmp_path)
     lookup_events = [event for event in events if event["entry_point"] == "main.lookup"]
-    assert [event["event"] for event in lookup_events] == ["lookup_started", "lookup_succeeded"]
+    assert [event["event"] for event in lookup_events] == [
+        "lookup_started",
+        "lookup_succeeded",
+    ]
     assert len({event["correlation_id"] for event in lookup_events}) == 1
     assert lookup_events[-1]["target_language"] == "en"
     assert lookup_events[-1]["example_count"] == 5
@@ -505,3 +546,48 @@ def test_lookup_failure_logs_safe_error_code(
     raw = (tmp_path / "logs.txt").read_text(encoding="utf-8")
     assert "raw provider secret" not in raw
     assert "gezellig" not in raw
+
+
+def test_lookup_requires_api_key_when_configured(
+    client: TestClient,
+    wiktionary: FakeWiktionary,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setenv("BACKEND_API_KEY", "secret-backend-token")
+    monkeypatch.setattr(
+        lookup_service, "generate_examples", lambda *args, **kwargs: _generated()
+    )
+    wiktionary.pages["gezellig"] = {
+        "nl": section(("adjective", "Pleasant and sociable."))
+    }
+
+    # /health stays open
+    assert client.get("/health").status_code == 200
+
+    # Missing or wrong credentials fail closed
+    missing = client.post("/lookup", json=_lookup_payload())
+    assert missing.status_code == 401
+    assert missing.json()["detail"]["code"] == "unauthorized"
+    assert missing.headers.get("www-authenticate") == "Bearer"
+
+    wrong = client.post(
+        "/lookup",
+        json=_lookup_payload(),
+        headers={"Authorization": "Bearer wrong-token"},
+    )
+    assert wrong.status_code == 401
+
+    # Valid Bearer token or X-API-Key succeeds
+    bearer = client.post(
+        "/lookup",
+        json=_lookup_payload(),
+        headers={"Authorization": "Bearer secret-backend-token"},
+    )
+    assert bearer.status_code == 200
+
+    header_key = client.post(
+        "/lookup",
+        json=_lookup_payload(),
+        headers={"X-API-Key": "secret-backend-token"},
+    )
+    assert header_key.status_code == 200
