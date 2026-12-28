@@ -223,7 +223,7 @@ export function Popup() {
                 bgcolor: 'background.default',
                 color: 'text.primary',
                 // Use explicit radii: theme spacing multipliers can create oversized corners.
-                '& .MuiButton-root': {borderRadius: '10px', textTransform: 'none'},
+                '& .MuiButton-root': {borderRadius: '2px', textTransform: 'none'},
                 '& .MuiButtonBase-root.Mui-focusVisible': {
                     outline: '2px solid',
                     outlineColor: 'primary.main',
@@ -233,7 +233,7 @@ export function Popup() {
         >
             <Box component="header" sx={{display: 'flex', alignItems: 'center', gap: 1}}>
                 <Box aria-hidden="true" sx={{
-                    width: 34, height: 34, borderRadius: '10px',
+                    width: 34, height: 34, borderRadius: '2px',
                     bgcolor: 'primary.main', color: 'primary.contrastText',
                     display: 'grid', placeItems: 'center', flexShrink: 0,
                 }}>
@@ -244,15 +244,15 @@ export function Popup() {
                 </Typography>
                 <Box component="nav" aria-label="Vocabuild pages" sx={{display: 'flex', gap: 0.25}}>
 
-                    <NavIcon icon={<BookmarkPlus size={18}/>} label="Save page to read later"
+                    <NavIcon icon={<BookmarkPlus size={15}/>} label="Save page to read later"
                              disabled={pageBusy}
                              onClick={() => void capturePage()}/>
-                    <NavIcon icon={<LineChart size={18}/>} label="Learning dashboard"
+                    <NavIcon icon={<LineChart size={15}/>} label="Learning dashboard"
                              onClick={() => openPage(PAGES.dashboard)}/>
-                    <NavIcon icon={<History size={18}/>} label="Recent lookups"
+                    <NavIcon icon={<History size={15}/>} label="Recent lookups"
                              disabled={pageBusy}
                              onClick={() => void openRecentLookups()}/>
-                    <NavIcon icon={<Settings size={18}/>} label="Settings"
+                    <NavIcon icon={<Settings size={15}/>} label="Settings"
                              onClick={() => openPage(PAGES.settings)}/>
                 </Box>
             </Box>
@@ -271,10 +271,10 @@ export function Popup() {
                     renderValue={() => langLabel}
                     inputProps={{id: 'popup-language', 'aria-label': 'Learning language'}}
                     sx={{
-                        borderRadius: '10px', bgcolor: 'background.paper', fontSize: 14,
+                        borderRadius: '2px', bgcolor: 'background.paper', fontSize: 14,
                         '& .MuiSelect-select': {py: 1.25},
                     }}
-                    MenuProps={{PaperProps: {sx: {maxHeight: 300, borderRadius: '10px'}}}}
+                    MenuProps={{PaperProps: {sx: {maxHeight: 300, borderRadius: '2px'}}}}
                 >
                     {TARGET_LANG_OPTIONS.map((option) => (
                         <MenuItem key={option.value} value={option.value}>{option.label}</MenuItem>
@@ -299,14 +299,14 @@ export function Popup() {
                         value={goalPercent}
                         aria-label="Daily goal progress"
                         aria-valuetext={`${stats.goalDone} of ${stats.goalTarget} words`}
-                        sx={{height: 6, borderRadius: '6px', bgcolor: 'action.hover', '& .MuiLinearProgress-bar': {borderRadius: '6px'}}}
+                        sx={{height: 6, borderRadius: '2px', bgcolor: 'action.hover', '& .MuiLinearProgress-bar': {borderRadius: '2px'}}}
                     />
                 ) : null}
 
                 <Box sx={{
                     display: 'grid', gridTemplateColumns: '1fr 1fr',
                     bgcolor: 'background.paper', border: 1, borderColor: 'divider',
-                    borderRadius: '12px', overflow: 'hidden', mt: 0.5,
+                    borderRadius: '2px', overflow: 'hidden', mt: 0.5,
                 }}>
                     <StatButton label="Saved words" loading={busy}
                                 value={stats ? numberFormat.format(stats.vocabularyCount) : '—'}
@@ -358,7 +358,7 @@ export function Popup() {
 
             {pageBusy && <Typography role="status" sx={{fontSize: 12}}>Opening your reading tools…</Typography>}
             {result && (
-                <Alert severity={result.ok ? 'success' : 'error'} onClose={() => setResult(null)} sx={{fontSize: 13, borderRadius: '10px'}}>
+                <Alert severity={result.ok ? 'success' : 'error'} onClose={() => setResult(null)} sx={{fontSize: 13, borderRadius: '2px'}}>
                     {result.ok ? 'Saved. Connection succeeded.' : result.error.message}
                 </Alert>
             )}
@@ -380,7 +380,7 @@ function StatButton({label, value, loading, onClick, separated = false}: {
             sx={{
                 display: 'flex', flexDirection: 'column', alignItems: 'flex-start',
                 gap: 0.25, px: 1.5, py: 1.25, minWidth: 0,
-                color: 'text.primary', borderRadius: '0 !important',
+                color: 'text.primary', borderRadius: '0px !important',
                 ...(separated ? {borderInlineStart: '1px solid', borderColor: 'divider'} : {}),
             }}
         >
@@ -406,7 +406,7 @@ function NavIcon({icon, label, onClick, disabled = false}: {
                     disabled={disabled}
                     onClick={onClick}
                     sx={{
-                        width: 36, height: 36, color: 'text.primary', borderRadius: '10px',
+                        p: 0.25, width: 26, height: 26, color: 'text.primary', borderRadius: '2px',
                         '&:hover': {bgcolor: 'action.hover'},
                     }}
                 >

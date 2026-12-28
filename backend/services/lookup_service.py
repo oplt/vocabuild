@@ -21,6 +21,10 @@ except ImportError:  # pragma: no cover - backend run as a script
     from providers import ProviderError, configured_provider  # type: ignore[no-redef]
 
 SHARED_DIR = Path(__file__).resolve().parents[2] / "shared"
+LOOKUP_RETRY_PROMPT = (
+    "Return a complete JSON response matching the lookup schema and requested example count. "
+    "Include source_language as the lowercase ISO 639-1 two-letter code of the source language."
+)
 SYSTEM_PROMPT_TEMPLATE = (SHARED_DIR / "lookup-prompt.txt").read_text(encoding="utf-8")
 LOOKUP_SCHEMA = json.loads(
     (SHARED_DIR / "lookup-schema.json").read_text(encoding="utf-8")
@@ -87,14 +91,6 @@ def effective_generation_settings() -> tuple[int, float, str]:
     except ValueError:
         temperature = 0.4
     return tokens, temperature, "low"
-
-
-def _build_corrective_prompt(reason: str) -> str:
-    cleaned = re.sub(r"\s+", " ", reason).strip()[:240]
-    return (
-        f"Your previous answer could not be used: {cleaned}. Return corrected JSON only. "
-        "Include source_language as the lowercase ISO 639-1 two-letter code of the source language."
-    )
 
 
 def _parse_and_validate(
@@ -246,7 +242,6 @@ def _generate_examples(
         {"role": "system", "content": SYSTEM_PROMPT_TEMPLATE},
         {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
     ]
-    last_error = "invalid lexical response"
     for attempt in range(2):
         if deadline - time.monotonic() < 1:
             raise ProviderError("timeout", "Lookup deadline exceeded.", 504)
@@ -290,7 +285,6 @@ def _generate_examples(
         if completion.refusal:
             raise ProviderError("generation_failed", "Provider refused the lookup.")
         if completion.finish_reason not in (None, "stop"):
-            last_error = "the output did not finish normally"
             log_events.log_event(
                 "ai_response_invalid",
                 entry_point="lookup_service.generate_examples",
@@ -304,8 +298,7 @@ def _generate_examples(
         else:
             try:
                 parsed = _parse_and_validate(completion.content, word, example_count)
-            except (ValueError, ValidationError, TypeError) as error:
-                last_error = re.sub(r"\s+", " ", str(error)).strip()[:240]
+            except (ValueError, ValidationError, TypeError):
                 log_events.log_event(
                     "ai_response_invalid",
                     entry_point="lookup_service.generate_examples",
@@ -330,7 +323,5 @@ def _generate_examples(
                 )
                 return parsed
         if attempt == 0:
-            messages.append(
-                {"role": "user", "content": _build_corrective_prompt(last_error)}
-            )
+            messages.append({"role": "user", "content": LOOKUP_RETRY_PROMPT})
     raise ProviderError("bad_response", "Provider returned invalid lexical examples.")

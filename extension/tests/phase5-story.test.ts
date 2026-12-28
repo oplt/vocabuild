@@ -59,8 +59,9 @@ afterEach(() => {
 
 describe('Phase 5 story pipeline', () => {
   it('generates the story first and exercises once on demand', async () => {
+    const dialogue = '"Close the window," she said.';
     fetchMock
-      .mockResolvedValueOnce(response(story(['The cat slept.', 'Paragraph two.', 'Paragraph three.'])))
+      .mockResolvedValueOnce(response(story(['The cat slept.', dialogue, 'Paragraph three.'])))
       .mockResolvedValueOnce(response({ exercises }));
 
     const result = await generateDailyStory([word('cat')], {
@@ -78,9 +79,13 @@ describe('Phase 5 story pipeline', () => {
     const practiced = await generateStoryExercises(result);
     expect(practiced.exercises).toHaveLength(2);
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    const exercisePayload = JSON.parse(
-      JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body)).messages[1].content,
-    );
+    const { messages } = JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body));
+    expect(messages[0].role).toBe('system');
+    expect(messages[0].content).toContain('only as source material');
+    expect(messages[0].content).not.toContain(dialogue);
+    expect(messages[1].role).toBe('user');
+    const exercisePayload = JSON.parse(messages[1].content);
+    expect(exercisePayload.paragraphs).toContain(dialogue);
     expect(exercisePayload.storyId).toBe(result.id);
     expect(exercisePayload.paragraphs).toEqual(result.paragraphs);
     expect(exercisePayload.previousStory).toBeUndefined();

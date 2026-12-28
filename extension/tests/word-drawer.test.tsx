@@ -101,7 +101,7 @@ describe('WordDrawer', () => {
     render(
       <WordDrawer
         items={items}
-        expandedKeys={new Set()}
+        expandedKeys={new Set(['key:gezellig'])}
         activeLookup={{ phase: 'success', key: 'key:gezellig' }}
         savedByIdentityKey={{ 'id:gezellig': true }}
         onToggleExpand={onToggleExpand}
@@ -119,8 +119,11 @@ describe('WordDrawer', () => {
     const dialog = screen.getByRole('dialog', { name: 'Vocabuild' });
     expect(dialog).toHaveStyle({ position: 'fixed', right: '0px', top: '0px', bottom: '0px' });
 
-    // Active selected word renders the full WordCard content as before
-    expect(screen.getByLabelText('Meaning in context')).toHaveTextContent('cosy');
+    // Active selected word is rendered once as the expanded list item
+    const gezelligRows = screen.getAllByRole('button', { name: /gezellig/i });
+    expect(gezelligRows).toHaveLength(1);
+    expect(gezelligRows[0]).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByText('noun · cosy')).toBeInTheDocument();
     expect(screen.getByLabelText('Example sentence')).toHaveTextContent('An example with gezellig.');
     expect(screen.getAllByRole('button', { name: 'Remove saved word' }).length).toBeGreaterThanOrEqual(1);
 
@@ -269,6 +272,19 @@ describe('WordDrawer', () => {
       expect(host?.shadowRoot?.textContent).toContain('boek');
     });
 
+    // The freshly selected word appears once, expanded as the active list item.
+    const initialShadow = document.querySelector('vocabuild-root')!.shadowRoot!;
+    const huisRows = Array.from(initialShadow.querySelectorAll('button')).filter(
+      (btn) => btn.textContent?.includes('huis'),
+    );
+    expect(huisRows).toHaveLength(1);
+    expect(huisRows[0].getAttribute('aria-expanded')).toBe('true');
+    expect(
+      Array.from(initialShadow.querySelectorAll('button')).filter(
+        (btn) => btn.getAttribute('aria-expanded') === 'true',
+      ),
+    ).toHaveLength(1);
+
     // Select a second word: drawer stays open and both words remain in the list
     currentSelection = {
       word: 'boom',
@@ -285,8 +301,29 @@ describe('WordDrawer', () => {
       expect(host?.shadowRoot?.textContent).toContain('boek');
     });
 
-    // Clicking the collapsed history word "boek" expands its details
     const shadow = document.querySelector('vocabuild-root')!.shadowRoot!;
+    const getDrawerRowWords = () =>
+      Array.from(
+        shadow.querySelectorAll<HTMLButtonElement>(
+          'button[aria-expanded]',
+        ),
+      )
+        .map((btn) => btn.querySelector('span')?.textContent?.trim())
+        .filter((word): word is string => Boolean(word));
+    const boomRows = Array.from(shadow.querySelectorAll('button')).filter(
+      (btn) => btn.textContent?.includes('boom'),
+    );
+    expect(boomRows).toHaveLength(1);
+    expect(boomRows[0].getAttribute('aria-expanded')).toBe('true');
+    expect(
+      Array.from(shadow.querySelectorAll('button')).filter(
+        (btn) => btn.getAttribute('aria-expanded') === 'true',
+      ),
+    ).toHaveLength(1);
+    expect(getDrawerRowWords()).toEqual(['boom', 'huis', 'boek']);
+
+    // Clicking the collapsed history word "boek" expands its details and
+    // rotates it to the front while the words above it wrap below.
     const boekBtn = Array.from(shadow.querySelectorAll('button')).find((btn) =>
       btn.textContent?.includes('boek'),
     );
@@ -299,8 +336,15 @@ describe('WordDrawer', () => {
       expect(boekBtn?.getAttribute('aria-expanded')).toBe('true');
       expect(shadow.textContent).toContain('An example with boek.');
     });
+    expect(getDrawerRowWords()).toEqual(['boek', 'boom', 'huis']);
+    expect(
+      Array.from(shadow.querySelectorAll('button')).filter(
+        (btn) => btn.getAttribute('aria-expanded') === 'true',
+      ),
+    ).toHaveLength(1);
 
-    // Opening another word closes the previously open word card
+    // Opening another word closes the previously open word card and rotates
+    // the clicked word to the front as well.
     const huisBtn = Array.from(shadow.querySelectorAll('button')).find((btn) =>
       btn.textContent?.includes('huis'),
     );
@@ -310,6 +354,7 @@ describe('WordDrawer', () => {
       expect(huisBtn?.getAttribute('aria-expanded')).toBe('true');
       expect(boekBtn?.getAttribute('aria-expanded')).toBe('false');
     });
+    expect(getDrawerRowWords()).toEqual(['huis', 'boek', 'boom']);
 
     // Deleting the word removes it from the drawer and lookup history
     const boekItem = boekBtn!.parentElement!.parentElement!;

@@ -260,6 +260,8 @@ function ContentDrawer({ selection, onClose }: ContentDrawerProps) {
           newItem,
           ...prev.filter((item) => item.key !== identityKey),
         ]);
+        // Show the freshly looked-up word as the single expanded list item.
+        setExpandedKeys(new Set([identityKey]));
         setActiveLookup({ phase: 'success', key: identityKey });
         void checkVocabStatus(identityKey);
       } else {
@@ -435,6 +437,13 @@ function ContentDrawer({ selection, onClose }: ContentDrawerProps) {
       setExpandedKeys(willExpand ? new Set([item.key]) : new Set());
 
       if (willExpand) {
+        // Carousel rotation: the clicked word becomes the first item and the
+        // words above it wrap around to the bottom, keeping their order.
+        setItems((prev) => {
+          const clickedIndex = prev.findIndex((entry) => entry.key === item.key);
+          if (clickedIndex <= 0) return prev;
+          return [...prev.slice(clickedIndex), ...prev.slice(0, clickedIndex)];
+        });
         if (item.identityKey && savedByIdentityKey[item.identityKey] === undefined) {
           void checkVocabStatus(item.identityKey);
         }

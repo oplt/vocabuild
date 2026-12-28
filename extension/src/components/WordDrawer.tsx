@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -116,6 +117,32 @@ function getItemSummary(result?: LookupResult): string {
   return [pos?.toLowerCase(), gloss].filter(Boolean).join(' · ');
 }
 
+function getCarouselWrappedKeys(
+  previousOrder: string[],
+  currentOrder: string[],
+): Set<string> | null {
+  if (
+    previousOrder.length < 2 ||
+    previousOrder.length !== currentOrder.length
+  ) {
+    return null;
+  }
+  const firstPrevious = previousOrder[0];
+  if (firstPrevious === undefined) return null;
+  const indexOfFirstPrevious = currentOrder.indexOf(firstPrevious);
+  if (indexOfFirstPrevious === -1) return null;
+  const rotationOffset = previousOrder.length - indexOfFirstPrevious;
+  if (rotationOffset <= 0 || rotationOffset >= previousOrder.length) {
+    return null;
+  }
+  for (let index = 0; index < currentOrder.length; index += 1) {
+    if (currentOrder[index] !== previousOrder[(index + rotationOffset) % previousOrder.length]) {
+      return null;
+    }
+  }
+  return new Set(previousOrder.slice(0, rotationOffset));
+}
+
 /**
  * Right-side browser drawer that displays the selected word's full WordCard
  * and a persistent, expandable list of all looked-up words.
@@ -142,6 +169,11 @@ export function WordDrawer({
     typeof window !== 'undefined' ? Math.max(360, window.innerHeight - 140) : 640;
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const itemElementRefs = useRef(new Map<string, HTMLDivElement>());
+  const itemAnimationsRef = useRef(new Map<string, Animation>());
+  const previousItemOrderRef = useRef<string[] | null>(null);
+  const previousItemRectsRef = useRef(
+    new Map<string, { top: number; height: number }>(),
+  );
   const previousExpandedKeysRef = useRef(expandedKeys);
   const pendingScrollKeyRef = useRef<string | null>(null);
   const [pronunciationRate, setPronunciationRate] = useState(1);
@@ -305,6 +337,88 @@ export function WordDrawer({
     // this scroll. Retry once the Collapse finishes expanding (onEntered).
     scrollItemToTop(newlyExpandedKey);
   }, [expandedKeys, scrollItemToTop]);
+
+  useLayoutEffect(() => {
+    const currentOrder = items.map((item) => item.key);
+    const previousOrder = previousItemOrderRef.current;
+    const previousRects = previousItemRectsRef.current;
+    const container = scrollContainerRef.current;
+    const nextRects = new Map<string, { top: number; height: number }>();
+    const orderChanged =
+      previousOrder !== null &&
+      (previousOrder.length !== currentOrder.length ||
+        currentOrder.some((key, index) => key !== previousOrder[index]));
+
+    if (orderChanged && !reduceMotion && container) {
+      const wrappedKeys =
+        previousOrder !== null
+          ? getCarouselWrappedKeys(previousOrder, currentOrder)
+          : null;
+      const containerTop = container.getBoundingClientRect().top;
+      for (const key of currentOrder) {
+        const node = itemElementRefs.current.get(key);
+        const previousRect = previousRects.get(key);
+        if (!node || !previousRect) continue;
+        const nextRect = node.getBoundingClientRect();
+        const deltaY = previousRect.top - nextRect.top;
+        const shouldWrapUp = wrappedKeys?.has(key) ?? false;
+        if (Math.abs(deltaY) < 0.5 && !shouldWrapUp) continue;
+        if (typeof node.animate !== 'function' || nextRect.height <= 0) continue;
+
+        itemAnimationsRef.current.get(key)?.cancel();
+        let keyframes: Keyframe[];
+        if (shouldWrapUp) {
+          const exitDelta =
+            containerTop - nextRect.top - nextRect.height - 12;
+          keyframes = [
+            { transform: `translateY(${deltaY}px)`, opacity: 1, offset: 0 },
+            {
+              transform: `translateY(${exitDelta}px)`,
+              opacity: 0.25,
+              offset: 0.42,
+            },
+            {
+              transform: `translateY(${exitDelta}px)`,
+              opacity: 0,
+              offset: 0.43,
+            },
+            { transform: 'translateY(0)', opacity: 0, offset: 0.44 },
+            { transform: 'translateY(0)', opacity: 1, offset: 1 },
+          ];
+        } else {
+          keyframes = [
+            { transform: `translateY(${deltaY}px)`, offset: 0 },
+            { transform: 'translateY(0)', offset: 1 },
+          ];
+        }
+        const animation = node.animate(keyframes, {
+          duration: 260,
+          easing: 'cubic-bezier(0.22, 0.61, 0.36, 1)',
+        });
+        itemAnimationsRef.current.set(key, animation);
+        animation.addEventListener('finish', () => {
+          if (itemAnimationsRef.current.get(key) === animation) {
+            itemAnimationsRef.current.delete(key);
+          }
+        });
+      }
+    }
+
+    for (const [key, node] of itemElementRefs.current) {
+      const rect = node.getBoundingClientRect();
+      nextRects.set(key, { top: rect.top, height: rect.height });
+    }
+    previousItemOrderRef.current = currentOrder;
+    previousItemRectsRef.current = nextRects;
+  }, [items, reduceMotion]);
+
+  useEffect(() => {
+    const animations = itemAnimationsRef.current;
+    return () => {
+      animations.forEach((animation) => animation.cancel());
+      animations.clear();
+    };
+  }, []);
 
   const activeItem =
     activeLookup.phase === 'success'
@@ -527,24 +641,6 @@ export function WordDrawer({
               retrying={activeLookup.retrying}
             />
           </WordCardFrame>
-        ) : activeItem?.result ? (
-          <WordCard
-            data={activeItem.result}
-            targetLang={activeItem.targetLang}
-            cached={Boolean(activeItem.cached)}
-            saved={Boolean(
-              activeItem.identityKey && savedByIdentityKey[activeItem.identityKey],
-            )}
-            onToggleSave={() => onToggleSave(activeItem)}
-            onMoreExamples={
-              activeItem.result.examples.length < 5 && onMoreExamples
-                ? () => onMoreExamples(activeItem)
-                : undefined
-            }
-            moreExamplesLoading={moreExamplesKey === activeItem.key}
-            onClose={onClose}
-            maxHeight={maxCardHeight}
-          />
         ) : null}
 
         <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>

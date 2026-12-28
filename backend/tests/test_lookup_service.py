@@ -116,10 +116,18 @@ def test_invalid_source_language_rejected(language):
         LookupSenseResponse.model_validate(payload(language))
 
 
-def test_corrective_prompt_is_bounded():
-    prompt = lookup_service._build_corrective_prompt("x" * 10_000)
-    assert len(prompt) < 500
-    assert "source_language" in prompt
+def test_lookup_retry_excludes_rejected_output(monkeypatch):
+    rejected = "untrusted-marker"
+    calls = install_adapter(monkeypatch, [
+        Completion(json.dumps(payload(rejected)), "stop", None),
+        Completion(json.dumps(payload()), "stop", None),
+    ])
+    result = lookup_service.generate_examples("Gift", "Das Gift ist gefährlich.", "en")
+    assert result.source_language == "de"
+    assert len(calls) == 2
+    messages = calls[1]["messages"]
+    assert messages[-1]["content"] == lookup_service.LOOKUP_RETRY_PROMPT
+    assert all(rejected not in message["content"] for message in messages)
 
 
 def test_retry_delay_honors_numeric_retry_after():
