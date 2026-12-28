@@ -117,7 +117,7 @@ export function normalizePartOfSpeech(raw?: string): Word['partOfSpeech'] {
 }
 
 export const IDENTITY_KEY_VERSION = 'v2';
-export const CARD_IDENTITY_VERSION = 'v3';
+const CARD_IDENTITY_VERSION = 'v3';
 
 function canonicalIdentityPart(value?: string): string {
   return (value ?? '').normalize('NFC').trim().replace(/\s+/gu, ' ');

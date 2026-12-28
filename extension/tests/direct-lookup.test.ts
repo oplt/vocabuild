@@ -305,6 +305,37 @@ describe('lookupDirect dictionary evidence and Google fallback', () => {
     expect(body.context).toBe(relevant);
   });
 
+  it('retries a transient provider HTTP 400 during word lookup', async () => {
+    seedKeys('gsk_test', '');
+    fetchMock
+      .mockResolvedValueOnce(makeResponse(404, {})) // Wiktionary: no evidence
+      .mockResolvedValueOnce(makeResponse(400, {})) // transient provider failure
+      .mockResolvedValueOnce(
+        makeGroqResponse(makeGroqPayload({
+          lemma: 'bank',
+          unit: 'bank',
+          part_of_speech: 'noun',
+          definition: 'financial institution',
+          equivalents: ['bank'],
+          candidate_id: null,
+        })),
+      );
+
+    const result = await direct.lookupDirect({
+      word: 'bank',
+      sentence: 'Ik werk bij een bank.',
+      context: '',
+      target_lang: 'en',
+    });
+
+    expect(result.ok).toBe(true);
+    expect(
+      fetchMock.mock.calls.filter((call) =>
+        String(call[0]).includes('/chat/completions'),
+      ),
+    ).toHaveLength(2);
+  });
+
   it('maps Groq errors to structured failures', async () => {
     seedKeys();
     fetchMock

@@ -17,7 +17,7 @@ export interface AIUsageMetric {
   totalTokens: number;
 }
 
-export interface AIRequestMetric {
+interface AIRequestMetric {
   task?: AITask;
   success?: boolean;
   queueWaitMs?: number;
@@ -31,7 +31,7 @@ export interface AIRequestMetric {
   schemaFailure?: boolean;
 }
 
-export interface AITaskSummary {
+interface AITaskSummary {
   providerRequests: number;
   completed: number;
   failed: number;
@@ -45,7 +45,7 @@ export interface AITaskSummary {
 
 type TaskCounters = Omit<AITaskSummary, 'latency'> & { latency: MutableTiming };
 
-export interface StoryOutcomeSummary {
+interface StoryOutcomeSummary {
   generated: number;
   targetWords: number;
   coveredWords: number;
@@ -80,7 +80,7 @@ export interface AIMetricsSnapshot {
   story: StoryOutcomeSummary;
 }
 
-export type AIMetricEvent =
+type AIMetricEvent =
   | { kind: 'providerRequest'; task: AITask }
   | { kind: 'request'; metric: AIRequestMetric }
   | { kind: 'schemaFailure' }

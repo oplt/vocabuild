@@ -13,7 +13,7 @@ import { aiMetrics } from './ai-metrics';
 export const STORY_TOPICS = ['surprise', 'everyday', 'interview', 'sport', 'technology', 'travel'] as const;
 export type StoryTopic = (typeof STORY_TOPICS)[number];
 export const DEFAULT_STORY_TOPIC: StoryTopic = 'surprise';
-export const STORY_EXERCISE_VERSION = 'story-exercises-v2';
+const STORY_EXERCISE_VERSION = 'story-exercises-v2';
 
 type StoryExerciseType = 'comprehension' | 'grammar';
 

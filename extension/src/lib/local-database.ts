@@ -205,6 +205,18 @@ class LocalDatabase extends Dexie {
         }
       }
     });
+
+    // PHASE 8: add [status+createdAt+id] for O(pageSize) status-filtered pages
+    // and drop unused [dueFlag+strength] (dueFlag can go stale with time) so
+    // the total secondary index count on words stays unchanged.
+    this.version(8).stores({
+      words: 'id, identityKey, createdAt, updatedAt, status, [createdAt+id], dueAtMs, [dueAtMs+id], [status+createdAt+id]',
+      meta: 'key',
+      reviews: 'id, reviewedAtMs, day, wordId',
+      daily: 'day',
+      history: 'identityKey, updatedAt, word, targetLang',
+      senses: 'id, scope',
+    });
   }
 }
 

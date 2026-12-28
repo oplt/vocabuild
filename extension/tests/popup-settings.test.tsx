@@ -77,7 +77,7 @@ describe('popup settings navigation', () => {
     render(<Popup />)
     const header = await screen.findByRole('banner')
 
-    for (const name of ['Open vocabulary library', 'Save page to read later', 'Learning dashboard', 'Settings']) {
+    for (const name of ['Save page to read later', 'Learning dashboard', 'Recent lookups', 'Settings']) {
       const button = await screen.findByRole('button', {name})
       expect(header).toContainElement(button)
       expect(button).toHaveAttribute('aria-label', name)

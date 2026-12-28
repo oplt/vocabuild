@@ -13,8 +13,3 @@ export function getLexicalGloss(result?: LookupResult | null): string {
     || result.meanings?.[0]?.definition?.trim()
     || '';
 }
-
-/** @deprecated Use getLexicalGloss. */
-export const getContextualGloss = getLexicalGloss;
-/** @deprecated Use getLexicalGloss. */
-export const getContextualTranslation = getLexicalGloss;

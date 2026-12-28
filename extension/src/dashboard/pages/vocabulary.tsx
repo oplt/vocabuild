@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Check, ChevronLeft, ChevronRight, Download, Pencil, Plus, Search, Trash2, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { buildLookupIdentityKey, createNewWordCard, getWordDueInDays, lookupResultToWord } from '@/lib/fsrs'
@@ -10,6 +10,7 @@ import { PageHeader, StatusBadge } from '../primitives'
 
 const filters: ('all' | WordStatus | 'due')[] = ['all', 'due', 'new', 'learning', 'mastered']
 const PAGE_SIZE = 50
+const SEARCH_DELAY_MS = 250
 
 const inputClass =
   'h-9 w-full rounded-md border bg-input/20 px-3 text-sm placeholder:text-muted-foreground focus-visible:outline-2 focus-visible:outline-ring'
@@ -17,13 +18,16 @@ const inputClass =
 export function VocabularyPage({
   onUpdate,
   onAdd,
+  onImport,
   onRemove,
 }: {
-  onUpdate: (w: Word) => void | Promise<unknown>
-  onAdd: (w: Word) => void | Promise<unknown>
-  onRemove: (id: string) => void | Promise<unknown>
+  onUpdate: (w: Word) => Promise<Word | null>
+  onAdd: (w: Word) => Promise<Word>
+  onImport: (words: readonly Word[]) => Promise<Word[]>
+  onRemove: (id: string) => Promise<void>
 }) {
   const [query, setQuery] = useState('')
+  const [debouncedQuery, setDebouncedQuery] = useState('')
   const [filter, setFilter] = useState<(typeof filters)[number]>('all')
   const [tag, setTag] = useState<string | null>(null)
   const [page, setPage] = useState(0)
@@ -32,6 +36,18 @@ export function VocabularyPage({
   const [newTerm, setNewTerm] = useState('')
   const [newTranslation, setNewTranslation] = useState('')
   const [importStatus, setImportStatus] = useState<string | null>(null)
+  const [writeError, setWriteError] = useState<string | null>(null)
+  const [writeKind, setWriteKind] = useState<'import' | 'add' | 'edit' | 'remove' | null>(null)
+  const writePending = useRef(false)
+
+  useEffect(() => {
+    if (query === debouncedQuery) return
+    const timer = setTimeout(() => {
+      setDebouncedQuery(query)
+      setPage(0)
+    }, SEARCH_DELAY_MS)
+    return () => clearTimeout(timer)
+  }, [query, debouncedQuery])
 
   const {
     words,
@@ -42,7 +58,7 @@ export function VocabularyPage({
     error,
     refresh,
   } = useVocabularyPage({
-    query,
+    query: debouncedQuery,
     status: filter === 'due' ? 'all' : filter,
     tag,
     due: filter === 'due',
@@ -51,82 +67,132 @@ export function VocabularyPage({
   })
 
   const totalPages = Math.ceil(total / PAGE_SIZE)
+  const searchPending = query !== debouncedQuery
+
+  const beginWrite = (kind: 'import' | 'add' | 'edit' | 'remove') => {
+    if (writePending.current) return false
+    writePending.current = true
+    setWriteKind(kind)
+    setWriteError(null)
+    setImportStatus(null)
+    return true
+  }
+
+  const finishWrite = () => {
+    writePending.current = false
+    setWriteKind(null)
+  }
 
   const importFromHistory = async () => {
-    const entries = await loadHistory()
-    const existing = new Set(identityKeys)
-    let added = 0
-    for (const entry of entries) {
-      if (!entry.result) continue
-      const key = buildLookupIdentityKey(entry.result, entry.targetLang)
-      if (!entry.result.word.trim() || existing.has(key)) continue
-      existing.add(key)
-      onAdd(lookupResultToWord(entry.result, entry.targetLang, 'Lookup history'))
-      added += 1
+    if (!beginWrite('import')) return
+    try {
+      const entries = await loadHistory()
+      const existing = new Set(identityKeys)
+      const candidates: Word[] = []
+      for (const entry of entries) {
+        if (!entry.result) continue
+        const key = buildLookupIdentityKey(entry.result, entry.targetLang)
+        if (!entry.result.word.trim() || existing.has(key)) continue
+        existing.add(key)
+        candidates.push(lookupResultToWord(entry.result, entry.targetLang, 'Lookup history'))
+      }
+      const added = candidates.length > 0 ? (await onImport(candidates)).length : 0
+      setImportStatus(added > 0 ? `Imported ${added} flashcard${added === 1 ? '' : 's'} from lookup history.` : 'All lookup history words are already in your deck.')
+    } catch {
+      setWriteError('Could not complete the import. Check your deck before trying again.')
+    } finally {
+      finishWrite()
     }
-    setImportStatus(added > 0 ? `Imported ${added} flashcards from lookup history.` : 'All lookup history words are already in your deck.')
   }
 
   const startEdit = (w: Word) => {
     setEditingId(w.id)
     setDraft({ ...w })
   }
-  const saveEdit = () => {
-    if (draft) onUpdate(draft)
-    setEditingId(null)
-    setDraft(null)
+  const saveEdit = async () => {
+    if (!draft || !beginWrite('edit')) return
+    try {
+      const saved = await onUpdate(draft)
+      if (!saved) throw new Error('The word no longer exists.')
+      setEditingId(null)
+      setDraft(null)
+    } catch {
+      setWriteError('Could not save this word. Your edits are still here; try again.')
+    } finally {
+      finishWrite()
+    }
   }
 
-  const handleAdd = (e: React.FormEvent) => {
+  const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!newTerm.trim() || !newTranslation.trim()) return
-    onAdd({
-      id: `w${Date.now()}`,
-      term: newTerm.trim(),
-      translation: newTranslation.trim(),
-      partOfSpeech: 'noun',
-      example: '',
-      status: 'new',
-      strength: 0,
-      dueInDays: 0,
-      lapses: 0,
-      source: 'Manual',
-      tags: tag ? [tag] : [],
-      fsrs: createNewWordCard(),
-    })
-    setNewTerm('')
-    setNewTranslation('')
+    if (!beginWrite('add')) return
+    try {
+      await onAdd({
+        id: `w${Date.now()}`,
+        term: newTerm.trim(),
+        translation: newTranslation.trim(),
+        partOfSpeech: 'noun',
+        example: '',
+        status: 'new',
+        strength: 0,
+        dueInDays: 0,
+        lapses: 0,
+        source: 'Manual',
+        tags: tag ? [tag] : [],
+        fsrs: createNewWordCard(),
+      })
+      setNewTerm('')
+      setNewTranslation('')
+    } catch {
+      setWriteError('Could not add this word. Your entry is still here; try again.')
+    } finally {
+      finishWrite()
+    }
+  }
+
+  const handleRemove = async (id: string) => {
+    if (!beginWrite('remove')) return
+    try {
+      await onRemove(id)
+    } catch {
+      setWriteError('Could not delete this word. Try again.')
+    } finally {
+      finishWrite()
+    }
   }
 
   // Reset page when filters change
   const handleQueryChange = (value: string) => {
     setQuery(value)
-    setPage(0)
   }
 
   const handleFilterChange = (f: typeof filter) => {
+    setDebouncedQuery(query)
     setFilter(f)
     setPage(0)
   }
 
   const handleTagChange = (t: string | null) => {
+    setDebouncedQuery(query)
     setTag(t)
     setPage(0)
   }
 
   return (
     <div>
-      <PageHeader title="Vocabulary" description={`${total} saved words in this workspace. Search, edit and organise them by tag.`}>
+      <PageHeader title="Vocabulary" description={searchPending ? 'Searching saved words...' : `${total} saved words in this workspace. Search, edit and organise them by tag.`}>
         {typeof chrome !== 'undefined' && chrome.storage?.local && (
-          <Button variant="secondary" size="sm" onClick={() => void importFromHistory()}>
+          <Button variant="secondary" size="sm" disabled={writeKind !== null} onClick={() => void importFromHistory()}>
             <Download className="size-4" aria-hidden="true" />
-            Import from lookups
+            {writeKind === 'import' ? 'Importing…' : 'Import from lookups'}
           </Button>
         )}
       </PageHeader>
       {importStatus && (
         <p role="status" className="mb-3 text-xs text-muted-foreground">{importStatus}</p>
       )}
+      {writeError && <p role="alert" className="mb-3 text-sm text-destructive">{writeError}</p>}
       {error && (
         <div role="alert" className="mb-3 flex items-center justify-between gap-3 rounded-md border border-destructive/50 p-3 text-sm">
           <span>Vocabulary could not be loaded.</span>
@@ -134,14 +200,14 @@ export function VocabularyPage({
         </div>
       )}
 
-      <form onSubmit={handleAdd} className="mb-4 flex flex-col gap-2 rounded-lg border bg-card p-3 sm:flex-row">
+      <form onSubmit={(event) => void handleAdd(event)} className="mb-4 flex flex-col gap-2 rounded-lg border bg-card p-3 sm:flex-row">
         <label className="sr-only" htmlFor="new-term">New Dutch word</label>
-        <input id="new-term" className={inputClass} placeholder="Dutch word" value={newTerm} onChange={(e) => setNewTerm(e.target.value)} />
+        <input id="new-term" className={inputClass} placeholder="Dutch word" value={newTerm} disabled={writeKind !== null} onChange={(e) => setNewTerm(e.target.value)} />
         <label className="sr-only" htmlFor="new-translation">Translation</label>
-        <input id="new-translation" className={inputClass} placeholder="Translation" value={newTranslation} onChange={(e) => setNewTranslation(e.target.value)} />
-        <Button type="submit" className="shrink-0">
+        <input id="new-translation" className={inputClass} placeholder="Translation" value={newTranslation} disabled={writeKind !== null} onChange={(e) => setNewTranslation(e.target.value)} />
+        <Button type="submit" className="shrink-0" disabled={writeKind !== null}>
           <Plus className="size-4" aria-hidden="true" />
-          Add word
+          {writeKind === 'add' ? 'Adding…' : 'Add word'}
         </Button>
       </form>
 
@@ -207,10 +273,10 @@ export function VocabularyPage({
             </tr>
           </thead>
           <tbody className="divide-y">
-            {isLoading ? (
+            {isLoading || searchPending ? (
               <tr>
                 <td colSpan={7} className="px-4 py-10 text-center text-sm text-muted-foreground">
-                  Loading...
+                  {searchPending ? 'Searching...' : 'Loading...'}
                 </td>
               </tr>
             ) : words.map((w) => {
@@ -219,7 +285,7 @@ export function VocabularyPage({
                 <tr key={w.id} className="align-middle hover:bg-secondary/50">
                   <td className="px-4 py-2.5">
                     {editing ? (
-                      <input aria-label="Word" className={inputClass} value={draft.term} onChange={(e) => setDraft({ ...draft, term: e.target.value })} />
+                      <input aria-label="Word" className={inputClass} value={draft.term} disabled={writeKind !== null} onChange={(e) => setDraft({ ...draft, term: e.target.value })} />
                     ) : (
                       <div>
                         <p className="font-medium">{w.term}</p>
@@ -232,7 +298,7 @@ export function VocabularyPage({
                   </td>
                   <td className="px-4 py-2.5">
                     {editing ? (
-                      <input aria-label="Translation" className={inputClass} value={draft.translation} onChange={(e) => setDraft({ ...draft, translation: e.target.value })} />
+                      <input aria-label="Translation" className={inputClass} value={draft.translation} disabled={writeKind !== null} onChange={(e) => setDraft({ ...draft, translation: e.target.value })} />
                     ) : (
                       w.translation
                     )}
@@ -243,6 +309,7 @@ export function VocabularyPage({
                         aria-label="Status"
                         className={inputClass}
                         value={draft.status}
+                        disabled={writeKind !== null}
                         onChange={(e) => setDraft({ ...draft, status: e.target.value as WordStatus })}
                       >
                         <option value="new">New</option>
@@ -272,13 +339,13 @@ export function VocabularyPage({
                     <div className="flex justify-end gap-1">
                       {editing ? (
                         <>
-                          <Button size="icon-sm" variant="ghost" onClick={saveEdit} aria-label={`Save ${w.term}`}><Check className="size-4" /></Button>
-                          <Button size="icon-sm" variant="ghost" onClick={() => setEditingId(null)} aria-label="Cancel editing"><X className="size-4" /></Button>
+                          <Button size="icon-sm" variant="ghost" disabled={writeKind !== null} onClick={() => void saveEdit()} aria-label={`Save ${w.term}`}><Check className="size-4" /></Button>
+                          <Button size="icon-sm" variant="ghost" disabled={writeKind !== null} onClick={() => { setEditingId(null); setDraft(null) }} aria-label="Cancel editing"><X className="size-4" /></Button>
                         </>
                       ) : (
                         <>
-                          <Button size="icon-sm" variant="ghost" onClick={() => startEdit(w)} aria-label={`Edit ${w.term}`}><Pencil className="size-4" /></Button>
-                          <Button size="icon-sm" variant="ghost" onClick={() => onRemove(w.id)} aria-label={`Delete ${w.term}`}><Trash2 className="size-4" /></Button>
+                          <Button size="icon-sm" variant="ghost" disabled={writeKind !== null} onClick={() => startEdit(w)} aria-label={`Edit ${w.term}`}><Pencil className="size-4" /></Button>
+                          <Button size="icon-sm" variant="ghost" disabled={writeKind !== null} onClick={() => void handleRemove(w.id)} aria-label={`Delete ${w.term}`}><Trash2 className="size-4" /></Button>
                         </>
                       )}
                     </div>
@@ -286,7 +353,7 @@ export function VocabularyPage({
                 </tr>
               )
             })}
-            {!isLoading && words.length === 0 && (
+            {!isLoading && !searchPending && words.length === 0 && (
               <tr>
                 <td colSpan={7} className="px-4 py-10 text-center text-sm text-muted-foreground">No words match these filters.</td>
               </tr>
@@ -295,7 +362,7 @@ export function VocabularyPage({
         </table>
       </div>
 
-      {totalPages > 1 && (
+      {!searchPending && totalPages > 1 && (
         <div className="mt-4 flex items-center justify-between">
           <p className="text-sm text-muted-foreground">
             Page {page + 1} of {totalPages}

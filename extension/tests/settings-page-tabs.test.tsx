@@ -8,7 +8,7 @@ import { SettingsPage } from '../src/dashboard/pages/settings'
 import { DEFAULT_UNIFIED_SETTINGS } from '../src/lib/settings-repository'
 
 const tabLabels = [
-  'Learning & appearance',
+  'Learning',
   'AI providers & credentials',
   'Pronunciation & FSRS scheduler',
   'Website exclusions & privacy',
@@ -65,5 +65,17 @@ describe('SettingsPage tabs', () => {
     await user.click(learningTab)
 
     expect(screen.getByRole('combobox', { name: /Learning language/ })).toHaveValue('de')
+  })
+
+  it('shows local storage behavior as read-only info instead of an ineffective toggle', async () => {
+    const user = userEvent.setup()
+    renderSettings()
+
+    await user.click(screen.getByRole('tab', { name: 'Website exclusions & privacy' }))
+
+    expect(screen.getByText('Data stays on this device')).toBeInTheDocument()
+    expect(screen.getByText('Always on')).toBeInTheDocument()
+    expect(screen.queryByRole('switch', { name: /Keep data on this device/i })).not.toBeInTheDocument()
+    expect(screen.queryByRole('checkbox', { name: /Keep data on this device/i })).not.toBeInTheDocument()
   })
 })

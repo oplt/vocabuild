@@ -873,7 +873,9 @@ export function WordCard({
   const contextGloss = data.lexical
     ? getLexicalGloss(data)
     : contextTranslation?.trim() || getLexicalGloss(data);
-  const dictionaryGloss = groups[0]?.definitions[0] ?? "";
+  const dictionaryGloss = data.meanings
+    .find((meaning) => meaning.source.trim().toLowerCase() === "wiktionary")
+    ?.definition.trim() ?? "";
   const gloss = dictionaryGloss || contextGloss;
   const glossProvenance: Provenance = dictionaryGloss
     ? "dictionary"

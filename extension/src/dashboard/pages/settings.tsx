@@ -568,13 +568,19 @@ export function SettingsPage({
               checked={draft.enabled}
               onChange={(v) => set('enabled', v)}
             />
-            <Toggle
-              id="local"
-              label="Keep data on this device"
-              description="Vocabulary and reading history stay in local extension storage. This does not disable Groq requests."
-              checked={draft.localOnly}
-              onChange={(v) => set('localOnly', v)}
-            />
+            <div className="flex items-start justify-between gap-4 py-3">
+              <div>
+                <p className="text-sm font-medium">Data stays on this device</p>
+                <p className="text-xs leading-relaxed text-muted-foreground">
+                  {extensionStorage.isExtension()
+                    ? 'Vocabulary, settings, and reading history are always stored in local extension storage. AI lookup requests still go to your selected provider.'
+                    : 'Vocabulary, settings, and reading history are always stored in this browser’s local storage. AI lookup requests still go to your selected provider.'}
+                </p>
+              </div>
+              <span className="shrink-0 rounded-full bg-secondary px-2 py-0.5 text-xs font-medium text-muted-foreground">
+                Always on
+              </span>
+            </div>
             <Toggle
               id="context"
               label="Send page context to AI"

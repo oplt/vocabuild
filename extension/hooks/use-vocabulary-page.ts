@@ -28,6 +28,7 @@ export function useVocabularyPage({
 }: UseVocabularyPageParams = {}) {
   const normalizedStatus = status && status !== 'all' ? status : undefined
   const hasFilters = Boolean(query.trim() || normalizedStatus || tag || due)
+  const isStatusOnly = Boolean(normalizedStatus && !query.trim() && !tag && !due)
   const filterKey = JSON.stringify([
     query,
     normalizedStatus ?? null,
@@ -48,11 +49,7 @@ export function useVocabularyPage({
   } = useSWR(
     ['vocabulary-page', revision, filterKey, page, cursor?.createdAt, cursor?.id],
     async () => {
-      if (!hasFilters) {
-        const [words, total] = await Promise.all([
-          listWordsPage(page, pageSize, cursor),
-          countWords(),
-        ])
+      const storeCursor = (words: {createdAt?: number; id: string}[]) => {
         const last = words.at(-1)
         if (last && typeof last.createdAt === 'number') {
           let pages = cursorsRef.current.get(filterKey)
@@ -62,17 +59,30 @@ export function useVocabularyPage({
           }
           pages.set(page + 1, {createdAt: last.createdAt, id: last.id})
         }
+      }
+
+      if (!hasFilters) {
+        const [words, total] = await Promise.all([
+          listWordsPage(page, pageSize, cursor),
+          countWords(),
+        ])
+        storeCursor(words)
         return {words, total}
       }
 
-      return searchWords({
+      const result = await searchWords({
         query,
         status: normalizedStatus,
         tag: tag ?? undefined,
         due,
         page,
         pageSize,
+        cursor: isStatusOnly ? cursor : undefined,
       })
+      if (isStatusOnly) {
+        storeCursor(result.words)
+      }
+      return result
     },
     {
       revalidateOnFocus: false,

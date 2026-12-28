@@ -228,7 +228,7 @@ export function AppShell() {
   const loading = (shouldLoadVocabulary && wordsLoading) || settingsLoading || logsLoading || attemptsLoading || dashboardLoading
   const storageError = settingsError ?? logsError ?? attemptsError ?? dashboardError
   const dir = isRtlLanguage(settings.learningLanguage) ? 'rtl' : 'ltr'
-  const { addWord, updateWord, removeWord, applyReview, undoReview, resetWords, resetAllLearningData, loadDemoWords } = vocabulary
+  const { addWord, addWords, updateWord, removeWord, applyReview, undoReview, resetWords, resetAllLearningData, loadDemoWords } = vocabulary
 
   useEffect(() => {
     void loadUnifiedSettings()
@@ -386,7 +386,7 @@ export function AppShell() {
             )}
             {!loading && page === 'history' && <HistoryPage />}
             {!loading && page === 'vocabulary' && (
-              <VocabularyPage onUpdate={updateWord} onAdd={addWord} onRemove={removeWord} />
+              <VocabularyPage onUpdate={updateWord} onAdd={addWord} onImport={addWords} onRemove={removeWord} />
             )}
             {!loading && page === 'review' && (
               <ReviewPage

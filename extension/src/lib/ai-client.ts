@@ -273,6 +273,7 @@ function mapHttpError(response: Response, config: AIProviderConfig): AIRequestEr
   }
   return new AIRequestError(response.status >= 500 ? 'provider_unreachable' : 'generation_failed', `Provider returned HTTP ${response.status}.`, {
     status: response.status,
+    retryAfterSeconds,
   });
 }
 
@@ -507,14 +508,19 @@ export class AIClient {
       if (attempt.error) {
         const error = attempt.error;
         const retryableRateLimit = error.code === 'rate_limited';
+        // Some OpenAI-compatible providers use HTTP 400 for transient
+        // word-lookup failures. Retry only lookup tasks with rate-limit bounds.
+        const retryableBadRequest =
+          error.status === 400 &&
+          (options.task === 'lookup' || options.task === 'lookup_examples');
         const retryableServer =
           options.retryServerErrors === true &&
           error.status !== undefined &&
           error.status >= 500;
-        if ((retryableRateLimit || retryableServer) && retries < maxRetries) {
+        if ((retryableRateLimit || retryableBadRequest || retryableServer) && retries < maxRetries) {
           const retryAfterMs =
             error.retryAfterSeconds === undefined
-              ? (options.retryDelayMs ?? 250) * 2 ** retries
+              ? Math.min((options.retryDelayMs ?? 250) * 2 ** retries, 2_000)
               : error.retryAfterSeconds * 1000;
           if (retryAfterMs + 1_000 < deadline - Date.now()) {
             retries += 1;

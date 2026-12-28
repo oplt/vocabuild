@@ -220,6 +220,21 @@ describe('useVocabularyPage', () => {
 })
 
 describe('useVocabulary', () => {
+    it('persists an import batch and remains idempotent on retry', async () => {
+        const {result} = renderHook(
+            () => useVocabulary({enabled: false}),
+            {wrapper: createWrapper()},
+        )
+        const inputs = [makeWord('first'), makeWord('second')]
+
+        await act(async () => {
+            expect(await result.current[1].addWords(inputs)).toHaveLength(2)
+            expect(await result.current[1].addWords(inputs)).toHaveLength(2)
+        })
+
+        expect((await listWords()).map((word) => word.id).sort()).toEqual(['first', 'second'])
+    })
+
     it('stays disabled until enabled and then loads the full vocabulary query', async () => {
         await insertWords(
             Array.from({length: 101}, (_, index) =>

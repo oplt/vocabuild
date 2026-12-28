@@ -99,6 +99,20 @@ export function useVocabulary({enabled = true}: UseVocabularyOptions = {}) {
         [updateCache],
     )
 
+    const addWords = useCallback(
+        async (words: readonly Word[]) => {
+            try {
+                const saved = await addStoredWords(words)
+                await updateCache((previous) => saved.reduce(upsertWord, previous))
+                return saved
+            } catch (error) {
+                console.error('[Vocabuild] Could not add vocabulary words.', error)
+                throw error
+            }
+        },
+        [updateCache],
+    )
+
     const updateWord = useCallback(
         async (word: Word) => {
             try {
@@ -211,24 +225,14 @@ export function useVocabulary({enabled = true}: UseVocabularyOptions = {}) {
     }, [updateCache])
 
     const loadDemoWords = useCallback(async () => {
-        try {
-            const savedWords = await addStoredWords(demoWords)
-            await updateCache((previous) =>
-                savedWords.reduce(upsertWord, previous),
-            )
-        } catch (error) {
-            console.error(
-                '[Vocabuild] Could not load demo vocabulary.',
-                error,
-            )
-            throw error
-        }
-    }, [updateCache])
+        await addWords(demoWords)
+    }, [addWords])
 
     return [
         data ?? EMPTY_WORDS,
         {
             addWord,
+            addWords,
             updateWord,
             removeWord,
             applyReview,

@@ -1,6 +1,6 @@
-export const MAX_LOOKUP_WORD_CHARS = 80;
-export const MAX_LOOKUP_SENTENCE_CHARS = 2000;
-export const MAX_LOOKUP_CONTEXT_CHARS = 3000;
+const MAX_LOOKUP_WORD_CHARS = 80;
+const MAX_LOOKUP_SENTENCE_CHARS = 2000;
+const MAX_LOOKUP_CONTEXT_CHARS = 3000;
 export const MAX_DICTIONARY_DEFINITION_CHARS = 600;
 
 function isSentenceEnd(text: string, index: number): boolean {

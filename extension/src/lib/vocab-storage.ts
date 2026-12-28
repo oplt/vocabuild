@@ -53,6 +53,7 @@ import {
 const LEGACY_WORDS_KEY = 'words';
 const LEGACY_MIGRATION_MARKER = 'legacy-words-migrated';
 const MAX_TAGS = 50;
+const QUERY_BATCH_SIZE = 10_000;
 
 const PART_OF_SPEECH: ReadonlySet<string> = new Set([
     'noun',
@@ -909,6 +910,29 @@ export interface DueWordsPage {
     nextCursor?: DueWordCursor;
 }
 
+/** Keep only the best rows needed for one page while scanning an index. */
+function insertSortedBounded<T>(
+    rows: T[],
+    row: T,
+    maxRows: number,
+    compare: (left: T, right: T) => number,
+): void {
+    if (maxRows <= 0) return;
+    if (rows.length >= maxRows && compare(row, rows[rows.length - 1]!) >= 0) {
+        return;
+    }
+    let low = 0;
+    let high = rows.length;
+    while (low < high) {
+        const middle = (low + high) >>> 1;
+        if (compare(row, rows[middle]!) < 0) high = middle;
+        else low = middle + 1;
+    }
+    if (low >= maxRows) return;
+    rows.splice(low, 0, row);
+    if (rows.length > maxRows) rows.pop();
+}
+
 /** Returns one strength-ordered due page without materializing all due words. */
 export async function listDueWordsPage(
     pageSize = 100,
@@ -920,30 +944,42 @@ export async function listDueWordsPage(
     const limit = Math.min(200, Math.max(1, normalizedSize));
     const dueAtMs = now.getTime();
 
-    // Use the dueAtMs index to fetch only due words (bounded eligible set),
-    // then rank by strength in memory. dueAtMs is absolute and never goes stale,
-    // unlike the denormalized dueFlag hint.
-    const dueRows = await getDatabase().words
-        .where('dueAtMs')
-        .belowOrEqual(dueAtMs)
-        .toArray();
+    // Scan the dueAtMs+id index, retaining only this strength-ordered page.
+    // dueFlag may go stale as time passes, so it cannot drive this query.
+    const db = getDatabase();
+    return db.transaction('r', db.words, async () => {
+        let total = 0;
+        const candidates: WordRow[] = [];
+        let lastKey: [number, string] | undefined;
+        while (true) {
+            const lower: [number, string] = lastKey
+                ? lastKey
+                : [-Infinity, ''];
+            const batch = await db.words
+                .where('[dueAtMs+id]')
+                .between(lower, [dueAtMs, [] as unknown as string], !lastKey, true)
+                .limit(QUERY_BATCH_SIZE)
+                .toArray();
+            for (const row of batch) {
+                total += 1;
+                if (!cursor || compareDueWords(row, cursor) > 0) {
+                    insertSortedBounded(candidates, row, limit + 1, compareDueWords);
+                }
+            }
+            if (batch.length < QUERY_BATCH_SIZE) break;
+            const last = batch.at(-1)!;
+            lastKey = [last.dueAtMs, last.id];
+        }
+        const pageRows = candidates.slice(0, limit);
 
-    const total = dueRows.length;
-
-    const candidates = cursor
-        ? dueRows.filter((row) => compareDueWords(row, cursor) > 0)
-        : [...dueRows];
-
-    candidates.sort(compareDueWords);
-    const pageRows = candidates.slice(0, limit);
-
-    const last = pageRows.at(-1);
-    const hasMore = candidates.length > pageRows.length;
-    return {
-        words: pageRows.map((row) => normalizeWord(toPublicWord(row), now)),
-        total,
-        ...(hasMore && last ? {nextCursor: dueWordCursor(last)} : {}),
-    };
+        const last = pageRows.at(-1);
+        const hasMore = candidates.length > limit;
+        return {
+            words: pageRows.map((row) => normalizeWord(toPublicWord(row), now)),
+            total,
+            ...(hasMore && last ? {nextCursor: dueWordCursor(last)} : {}),
+        };
+    });
 }
 
 export interface ListBoundedWordsOptions {
@@ -993,6 +1029,15 @@ export interface SearchWordsOptions {
     due?: boolean;
     page?: number;
     pageSize?: number;
+    cursor?: WordPageCursor;
+}
+
+function compareNewest(left: WordRow, right: WordRow): number {
+    return right.createdAt - left.createdAt || right.id.localeCompare(left.id);
+}
+
+function matchesRowDue(row: WordRow, nowMs: number, now: Date): boolean {
+    return Number.isFinite(row.dueAtMs) ? row.dueAtMs <= nowMs : isWordDue(row, now);
 }
 
 export async function searchWords(
@@ -1007,48 +1052,163 @@ export async function searchWords(
         due = false,
         page = 0,
         pageSize = 100,
+        cursor,
     } = options;
+
+    if (
+        cursor &&
+        (!Number.isFinite(cursor.createdAt) || typeof cursor.id !== 'string')
+    ) {
+        throw new Error('Invalid vocabulary cursor.');
+    }
 
     const db = getDatabase();
     const limit = Math.min(200, Math.max(1, Math.floor(pageSize)));
     const offset = Math.max(0, Math.floor(page)) * limit;
 
     const lowerQuery = query.trim().toLowerCase();
-    let collection = db.words.toCollection();
-
-    // Filter by status if provided
-    if (status) {
-        collection = db.words.where('status').equals(status);
-    }
-
-    const allRows = await collection.toArray();
+    const hasPostFilter = Boolean(lowerQuery || tag || due);
     const now = new Date();
+    const nowMs = now.getTime();
 
-    // Filter in memory because IndexedDB cannot combine these predicates efficiently.
-    const filtered = allRows.filter((row) => {
-        const matchesQuery =
-            !lowerQuery ||
-            row.term.toLowerCase().includes(lowerQuery) ||
-            row.translation.toLowerCase().includes(lowerQuery);
+    return db.transaction('r', db.words, async () => {
+        // Fast path: status-only pagination reads only the requested page via
+        // the [status+createdAt+id] index and counts matching keys directly.
+        if (status && !hasPostFilter) {
+            const total = await db.words.where('status').equals(status).count();
+            const upper: [WordStatus, number, unknown] = cursor
+                ? [status, cursor.createdAt, cursor.id]
+                : [status, Infinity, []];
+            const collection = db.words
+                .where('[status+createdAt+id]')
+                .between([status, -Infinity, ''], upper, true, !cursor)
+                .reverse();
+            const rows = await (cursor
+                ? collection.limit(limit).toArray()
+                : collection.offset(offset).limit(limit).toArray());
+            return {
+                words: rows.map((row) => normalizeWord(toPublicWord(row))),
+                total,
+            };
+        }
 
-        const matchesTag = !tag || row.tags.includes(tag);
-        const matchesDue = !due || isWordDue(row, now);
+        // Fast path: status + additional predicates scans only the status
+        // partition in newest-first order (no sorting or localeCompare needed).
+        if (status) {
+            const pageRows: WordRow[] = [];
+            let total = 0;
+            let lastKey: [WordStatus, number, string] | undefined;
 
-        return matchesQuery && matchesTag && matchesDue;
+            while (true) {
+                const upper: [WordStatus, number, unknown] = lastKey
+                    ? lastKey
+                    : [status, Infinity, []];
+                const batch = await db.words
+                    .where('[status+createdAt+id]')
+                    .between([status, -Infinity, ''], upper, true, !lastKey)
+                    .reverse()
+                    .limit(QUERY_BATCH_SIZE)
+                    .toArray();
+                for (const row of batch) {
+                    if (due && !matchesRowDue(row, nowMs, now)) continue;
+                    if (tag && !row.tags.includes(tag)) continue;
+                    if (
+                        lowerQuery &&
+                        !row.term.toLowerCase().includes(lowerQuery) &&
+                        !row.translation.toLowerCase().includes(lowerQuery)
+                    ) {
+                        continue;
+                    }
+                    total += 1;
+                    if (total > offset && pageRows.length < limit) {
+                        pageRows.push(row);
+                    }
+                }
+                if (batch.length < QUERY_BATCH_SIZE) break;
+                const last = batch.at(-1)!;
+                lastKey = [status, last.createdAt, last.id];
+            }
+
+            return {
+                words: pageRows.map((row) => normalizeWord(toPublicWord(row))),
+                total,
+            };
+        }
+
+        // Due-filtered path without status: restrict the scan to the [dueAtMs+id]
+        // index upper bound and keep only the newest-first page via bounded insert.
+        if (due) {
+            const pageRows: WordRow[] = [];
+            let total = 0;
+            let lastKey: [number, string] | undefined;
+
+            while (true) {
+                const lower: [number, string] = lastKey
+                    ? lastKey
+                    : [-Infinity, ''];
+                const batch = await db.words
+                    .where('[dueAtMs+id]')
+                    .between(lower, [nowMs, [] as unknown as string], !lastKey, true)
+                    .limit(QUERY_BATCH_SIZE)
+                    .toArray();
+                for (const row of batch) {
+                    if (tag && !row.tags.includes(tag)) continue;
+                    if (
+                        lowerQuery &&
+                        !row.term.toLowerCase().includes(lowerQuery) &&
+                        !row.translation.toLowerCase().includes(lowerQuery)
+                    ) {
+                        continue;
+                    }
+                    total += 1;
+                    insertSortedBounded(pageRows, row, offset + limit, compareNewest);
+                }
+                if (batch.length < QUERY_BATCH_SIZE) break;
+                const last = batch.at(-1)!;
+                lastKey = [last.dueAtMs, last.id];
+            }
+
+            return {
+                words: pageRows.slice(offset).map((row) =>
+                    normalizeWord(toPublicWord(row)),
+                ),
+                total,
+            };
+        }
+
+        // General substring/tag fallback: scan the primary-key index in forward
+        // bounded batches (allows IndexedDB getAll) and keep only the requested
+        // newest-first page.
+        const pageRows: WordRow[] = [];
+        let total = 0;
+
+        await streamStringKeyChunks(
+            db.words,
+            'id',
+            (batch) => {
+                for (const row of batch) {
+                    if (tag && !row.tags.includes(tag)) continue;
+                    if (
+                        lowerQuery &&
+                        !row.term.toLowerCase().includes(lowerQuery) &&
+                        !row.translation.toLowerCase().includes(lowerQuery)
+                    ) {
+                        continue;
+                    }
+                    total += 1;
+                    insertSortedBounded(pageRows, row, offset + limit, compareNewest);
+                }
+            },
+            QUERY_BATCH_SIZE,
+        );
+
+        return {
+            words: pageRows.slice(offset).map((row) =>
+                normalizeWord(toPublicWord(row)),
+            ),
+            total,
+        };
     });
-
-    // Match the repository's deterministic newest-first cursor order.
-    filtered.sort((a, b) => b.createdAt - a.createdAt || b.id.localeCompare(a.id));
-
-    const total = filtered.length;
-    const pageRows = filtered.slice(offset, offset + limit);
-
-    return {
-        words: pageRows.map((row) =>
-            normalizeWord(toPublicWord(row)),
-        ),
-        total,
-    };
 }
 
 export interface VocabularyMetadata {
