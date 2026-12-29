@@ -104,6 +104,7 @@ function ContentDrawer({ selection, onClose }: ContentDrawerProps) {
 
   const mountedRef = useRef(true);
   const requestSeq = useRef(0);
+  const historyGenerationRef = useRef(0);
   const targetLangRef = useRef<TargetLang>('en');
   const itemsRef = useRef<DrawerWordItem[]>(items);
   itemsRef.current = items;
@@ -139,6 +140,7 @@ function ContentDrawer({ selection, onClose }: ContentDrawerProps) {
   // Load saved lookup history into the drawer list on mount.
   useEffect(() => {
     let cancelled = false;
+    const generation = historyGenerationRef.current;
     void (async () => {
       try {
         const response = (await chrome.runtime.sendMessage({
@@ -148,7 +150,14 @@ function ContentDrawer({ selection, onClose }: ContentDrawerProps) {
           | { ok: true; entries: HistoryEntry[] }
           | { ok: false; error?: string }
           | undefined;
-        if (cancelled || !mountedRef.current || !response?.ok) return;
+        if (
+          cancelled ||
+          !mountedRef.current ||
+          generation !== historyGenerationRef.current ||
+          !response?.ok
+        ) {
+          return;
+        }
         const historyItems = response.entries.map(historyEntryToDrawerItem);
         setItems((prev) => {
           const seen = new Set(prev.map((item) => item.key));
@@ -537,6 +546,30 @@ function ContentDrawer({ selection, onClose }: ContentDrawerProps) {
     }
   }, []);
 
+  const handleClearAll = useCallback(async () => {
+    historyGenerationRef.current += 1;
+    requestSeq.current += 1;
+    setItems([]);
+    setExpandedKeys(new Set());
+    setLoadingItemKeys({});
+    setErrorByItemKey({});
+    setMoreExamplesKey(null);
+    setActiveLookup({ phase: 'idle' });
+
+    try {
+      const response = (await chrome.runtime.sendMessage({
+        type: 'HISTORY_CLEAR',
+      })) as { ok: boolean; error?: string } | undefined;
+      if (response && !response.ok) {
+        console.warn(
+          `[Vocabuild] Could not clear lookup history: ${response.error ?? 'unknown error'}`,
+        );
+      }
+    } catch (error) {
+      console.warn('[Vocabuild] Could not clear lookup history.', error);
+    }
+  }, []);
+
   const handleMoreExamples = useCallback(
     async (item: DrawerWordItem) => {
       if (moreExamplesKey || !item.result) return;
@@ -594,6 +627,7 @@ function ContentDrawer({ selection, onClose }: ContentDrawerProps) {
         onRetryItem={(item) => void loadItemDetails(item)}
         onToggleSave={(item) => void handleToggleSave(item)}
         onDelete={(item) => void handleDelete(item)}
+        onClearAll={() => void handleClearAll()}
         onMoreExamples={(item) => void handleMoreExamples(item)}
       />
     </Box>

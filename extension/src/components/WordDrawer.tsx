@@ -18,7 +18,7 @@ import {
   Typography,
   useMediaQuery,
 } from '@mui/material';
-import { BookmarkCheck, BookmarkPlus, ChevronDown, Info, X } from 'lucide-react';
+import { BookmarkCheck, BookmarkPlus, ChevronDown, Info, Trash2, X } from 'lucide-react';
 
 import { getLexicalGloss } from '../lib/lookup';
 import { loadUnifiedSettings } from '../lib/settings-repository';
@@ -104,6 +104,7 @@ export interface WordDrawerProps {
   onRetryItem?: (item: DrawerWordItem) => void;
   onToggleSave: (item: DrawerWordItem) => void;
   onDelete: (item: DrawerWordItem) => void;
+  onClearAll?: () => void;
   onMoreExamples?: (item: DrawerWordItem) => void;
 }
 
@@ -161,6 +162,7 @@ export function WordDrawer({
   onRetryItem,
   onToggleSave,
   onDelete,
+  onClearAll,
   onMoreExamples,
 }: WordDrawerProps) {
   const titleId = useId();
@@ -576,6 +578,25 @@ export function WordDrawer({
               <Info size={16} strokeWidth={2} aria-hidden="true" />
             </IconButton>
           </Tooltip>
+
+          <IconButton
+            type="button"
+            size="small"
+            aria-label="Delete all words"
+            title="Delete all words"
+            disabled={items.length === 0}
+            onClick={() => onClearAll?.()}
+            sx={{
+              flexShrink: 0,
+              width: 32,
+              height: 32,
+              borderRadius: '1px',
+              color: 'text.secondary',
+              '&:hover': { color: 'error.main', bgcolor: 'action.hover' },
+            }}
+          >
+            <Trash2 size={16} strokeWidth={2} aria-hidden="true" />
+          </IconButton>
 
           <IconButton
             type="button"

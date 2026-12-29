@@ -96,6 +96,7 @@ describe('WordDrawer', () => {
     const onToggleExpand = vi.fn();
     const onToggleSave = vi.fn();
     const onDelete = vi.fn();
+    const onClearAll = vi.fn();
     const onClose = vi.fn();
 
     render(
@@ -109,6 +110,7 @@ describe('WordDrawer', () => {
         onRetryActive={vi.fn()}
         onToggleSave={onToggleSave}
         onDelete={onDelete}
+        onClearAll={onClearAll}
       />,
     );
 
@@ -137,6 +139,17 @@ describe('WordDrawer', () => {
     expect(tooltip).toHaveTextContent(
       'Examples and explanations are AI-generated and may contain mistakes. Dictionary definitions are quoted from their source.',
     );
+
+    // Delete-all icon sits to the right of the disclaimer icon, before close.
+    const clearAllButton = screen.getByRole('button', { name: 'Delete all words' });
+    const closeButton = screen.getByRole('button', { name: 'Close word drawer' });
+    expect(
+      disclaimerButtons[0].compareDocumentPosition(clearAllButton) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(clearAllButton.nextElementSibling).toBe(closeButton);
+    fireEvent.click(clearAllButton);
+    expect(onClearAll).toHaveBeenCalledTimes(1);
 
     // Unexpanded item exposes a save/unsave icon button
     const saveButtons = screen.getAllByRole('button', { name: 'Save word' });
@@ -249,6 +262,9 @@ describe('WordDrawer', () => {
       }
       if (msg.type === 'VOCAB_STATUS') {
         return { ok: true, saved: false };
+      }
+      if (msg.type === 'HISTORY_CLEAR') {
+        return { ok: true };
       }
       return { ok: false };
     });
@@ -399,6 +415,24 @@ describe('WordDrawer', () => {
         }),
       });
     });
+
+    // Deleting all words clears the remaining list and lookup history.
+    const clearAllButton = shadow.querySelector(
+      'button[aria-label="Delete all words"]',
+    ) as HTMLButtonElement | null;
+    expect(clearAllButton).not.toBeNull();
+    expect(clearAllButton).not.toBeDisabled();
+    fireEvent.click(clearAllButton!);
+
+    await waitFor(() => {
+      expect(sendMessage).toHaveBeenCalledWith({ type: 'HISTORY_CLEAR' });
+      expect(getDrawerRowWords()).toEqual([]);
+      expect(shadow.textContent).not.toContain('huis');
+      expect(shadow.textContent).toContain(
+        'Select any word on the page to look it up and add it to this drawer.',
+      );
+    });
+    expect(clearAllButton).toBeDisabled();
   });
 
   it('opens the drawer with lookup history and no active lookup', async () => {
