@@ -269,14 +269,7 @@ def _generate_examples(
                 http_status=error.status_code,
                 duration_ms=(time.monotonic() - started_at) * 1000,
             )
-            retryable_bad_request = error.code == "generation_failed" and (
-                getattr(error, "provider_status", None) == 400
-                or error.status_code == 400
-            )
-            if attempt == 0 and (
-                error.code in ("rate_limited", "provider_unreachable")
-                or retryable_bad_request
-            ):
+            if attempt == 0 and error.code in ("rate_limited", "provider_unreachable"):
                 delay = _retry_delay(error.retry_after)
                 if deadline - time.monotonic() > delay + 1:
                     time.sleep(delay)

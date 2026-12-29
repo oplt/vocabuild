@@ -14,6 +14,7 @@
     "test:coverage": "vitest run --coverage",
     "test:e2e": "playwright test",
     "benchmark:lookup": "esbuild ../scripts/benchmark_lookup.ts --bundle --platform=node --format=esm --loader:.txt=text --outfile=node_modules/.cache/benchmark_lookup.mjs && node node_modules/.cache/benchmark_lookup.mjs",
+    "benchmark:vocab": "vitest run tests/vocabulary.benchmark.test.ts",
     "check:unused": "knip"
   },
   "dependencies": {

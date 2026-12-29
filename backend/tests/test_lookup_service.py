@@ -118,10 +118,13 @@ def test_invalid_source_language_rejected(language):
 
 def test_lookup_retry_excludes_rejected_output(monkeypatch):
     rejected = "untrusted-marker"
-    calls = install_adapter(monkeypatch, [
-        Completion(json.dumps(payload(rejected)), "stop", None),
-        Completion(json.dumps(payload()), "stop", None),
-    ])
+    calls = install_adapter(
+        monkeypatch,
+        [
+            Completion(json.dumps(payload(rejected)), "stop", None),
+            Completion(json.dumps(payload()), "stop", None),
+        ],
+    )
     result = lookup_service.generate_examples("Gift", "Das Gift ist gefährlich.", "en")
     assert result.source_language == "de"
     assert len(calls) == 2
@@ -196,7 +199,7 @@ def test_retry_stops_at_shared_deadline(monkeypatch):
     assert calls == [1]
 
 
-def test_generation_retries_provider_http_400(monkeypatch):
+def test_generation_does_not_retry_provider_http_400(monkeypatch):
     calls = []
     sleeps = []
     config = ProviderConfig(
@@ -210,22 +213,19 @@ def test_generation_retries_provider_http_400(monkeypatch):
     class FakeAdapter:
         def complete(self, _config, **kwargs):
             calls.append(kwargs)
-            if len(calls) == 1:
-                raise ProviderError("generation_failed", "bad request", 400, "0")
-            return Completion(json.dumps(payload()), "stop", None)
+            raise ProviderError("generation_failed", "bad request", 400, "0")
 
     monkeypatch.setattr(
         lookup_service, "configured_provider", lambda: (config, FakeAdapter())
     )
     monkeypatch.setattr(lookup_service.time, "sleep", sleeps.append)
 
-    result = lookup_service.generate_examples(
-        "Gift", "Das Gift ist gefährlich.", "en"
-    )
+    with pytest.raises(ProviderError) as exc_info:
+        lookup_service.generate_examples("Gift", "Das Gift ist gefährlich.", "en")
 
-    assert len(result.examples) == 5
-    assert len(calls) == 2
-    assert sleeps == [0.0]
+    assert exc_info.value.status_code == 400
+    assert len(calls) == 1
+    assert sleeps == []
 
 
 def _read_log_events(tmp_path):

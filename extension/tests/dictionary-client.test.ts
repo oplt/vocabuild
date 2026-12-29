@@ -132,4 +132,31 @@ describe('DictionaryClient', () => {
     expect(candidates).toEqual([]);
     expect(fetchMock).not.toHaveBeenCalled();
   });
+
+  it('does not fetch when the abort signal is already aborted', async () => {
+    const controller = new AbortController();
+    controller.abort();
+
+    const candidates = await client.fetchCandidates('bank', { signal: controller.signal });
+    expect(candidates).toEqual([]);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('handles out-of-range numeric HTML entities gracefully', async () => {
+    fetchMock.mockResolvedValue(
+      makeWiktionaryResponse(200, {
+        nl: [
+          { partOfSpeech: 'noun', definitions: [{ definition: 'test &#99999999; entity' }] },
+          { partOfSpeech: 'noun', definitions: [{ definition: 'test &#x110000; hex entity' }] },
+          { partOfSpeech: 'noun', definitions: [{ definition: 'test &#65; valid entity' }] },
+        ],
+      }),
+    );
+
+    const candidates = await client.fetchCandidates('bank');
+    expect(candidates.length).toBeGreaterThan(0);
+    // Valid entity should be decoded, invalid ones should be left as-is
+    const validCandidate = candidates.find((c) => c.definition.includes('A'));
+    expect(validCandidate).toBeDefined();
+  });
 });

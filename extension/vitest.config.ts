@@ -37,6 +37,12 @@ export default defineConfig({
             'tests/**/*.test.tsx',
         ],
 
+        exclude: [
+            '**/node_modules/**',
+            '**/dist/**',
+            'tests/**/*.benchmark.test.ts',
+        ],
+
         passWithNoTests: false,
 
         coverage: {

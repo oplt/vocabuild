@@ -91,7 +91,7 @@ describe('WordCard verb tense details', () => {
     const firstExample = screen.getByLabelText('Example sentence');
     expect(within(firstExample).getByText('present')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: 'More details' }));
+    fireEvent.click(screen.getByRole('button', { name: /More examples/ }));
     const forms = await screen.findByLabelText('Verb forms');
     expect(within(forms).getByText('present:')).toBeInTheDocument();
     expect(within(forms).getByText('ga')).toBeInTheDocument();
@@ -108,7 +108,7 @@ describe('WordCard verb tense details', () => {
     renderCard({ ...data, lexical: undefined, meanings: [] });
     await flushSettings();
 
-    fireEvent.click(screen.getByRole('button', { name: 'More details' }));
+    fireEvent.click(screen.getByRole('button', { name: /More examples|Usage and examples/ }));
     const forms = await screen.findByLabelText('Verb forms');
     expect(within(forms).getByText('present:')).toBeInTheDocument();
     expect(within(forms).getByText('ga')).toBeInTheDocument();

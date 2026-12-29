@@ -74,7 +74,8 @@ describe('WordCard dictionary gloss', () => {
     const sourceTag = within(meaning).getByText('Wiktionary');
     expect(definition.parentElement).toBe(sourceTag.parentElement);
 
-    fireEvent.click(screen.getByRole('button', { name: 'More details' }));
+    // No details toggle button is rendered when there are no examples, senseNote, or verb forms
+    expect(screen.queryByRole('button', { name: /More examples|Usage and examples/ })).not.toBeInTheDocument();
     expect(screen.queryByLabelText('Dictionary meanings')).not.toBeInTheDocument();
     expect(screen.queryByText('Dictionary definitions')).not.toBeInTheDocument();
   });

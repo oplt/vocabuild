@@ -508,16 +508,11 @@ export class AIClient {
       if (attempt.error) {
         const error = attempt.error;
         const retryableRateLimit = error.code === 'rate_limited';
-        // Some OpenAI-compatible providers use HTTP 400 for transient
-        // word-lookup failures. Retry only lookup tasks with rate-limit bounds.
-        const retryableBadRequest =
-          error.status === 400 &&
-          (options.task === 'lookup' || options.task === 'lookup_examples');
         const retryableServer =
           options.retryServerErrors === true &&
           error.status !== undefined &&
           error.status >= 500;
-        if ((retryableRateLimit || retryableBadRequest || retryableServer) && retries < maxRetries) {
+        if ((retryableRateLimit || retryableServer) && retries < maxRetries) {
           const retryAfterMs =
             error.retryAfterSeconds === undefined
               ? Math.min((options.retryDelayMs ?? 250) * 2 ** retries, 2_000)

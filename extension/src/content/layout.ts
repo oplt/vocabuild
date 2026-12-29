@@ -134,22 +134,3 @@ export function computeCardLayout(
 
   return { left: defaultLeft, top, width, maxHeight, hidden: false };
 }
-
-export function sameLayout(a: CardLayout, b: CardLayout): boolean {
-  return (
-    a.hidden === b.hidden &&
-    Math.abs(a.left - b.left) < 0.25 &&
-    Math.abs(a.top - b.top) < 0.25 &&
-    Math.abs(a.width - b.width) < 0.25 &&
-    Math.abs(a.maxHeight - b.maxHeight) < 0.25
-  );
-}
-
-export function sameAnchor(a: AnchorRect, b: AnchorRect): boolean {
-  return (
-    Math.abs(a.top - b.top) < 0.5 &&
-    Math.abs(a.left - b.left) < 0.5 &&
-    Math.abs(a.bottom - b.bottom) < 0.5 &&
-    Math.abs(a.right - b.right) < 0.5
-  );
-}

@@ -13,14 +13,19 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 DEFAULT_LOG_PATH = Path(__file__).resolve().parent.parent / "logs.txt"
+MAX_LOG_BYTES = 5 * 1024 * 1024  # 5 MB
+LOG_BACKUP_COUNT = 1
 _correlation_id: ContextVar[str | None] = ContextVar(
     "vocabuild_correlation_id", default=None
 )
 _write_lock = threading.Lock()
 _console = logging.getLogger(__name__)
+_file_handler: RotatingFileHandler | None = None
+_file_handler_path: Path | None = None
 
 # Only these fields may be written. Values must also have a safe shape; this
 # prevents an accidentally passed URL, word, or raw error from reaching disk.
@@ -84,6 +89,29 @@ def _safe_fields(fields: dict[str, object]) -> dict[str, object]:
     return cleaned
 
 
+def _get_file_handler(path: Path) -> RotatingFileHandler | None:
+    """Get or create a rotating file handler for the given path."""
+    global _file_handler, _file_handler_path
+    if _file_handler is not None and _file_handler_path == path:
+        return _file_handler
+    if _file_handler is not None:
+        _file_handler.close()
+        _file_handler = None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        handler = RotatingFileHandler(
+            path,
+            maxBytes=MAX_LOG_BYTES,
+            backupCount=LOG_BACKUP_COUNT,
+            encoding="utf-8",
+        )
+        _file_handler = handler
+        _file_handler_path = path
+        return handler
+    except (OSError, ValueError):
+        return None
+
+
 def log_event(
     event: str,
     *,
@@ -109,10 +137,20 @@ def log_event(
     path = Path(os.getenv("VOCABUILD_LOG_FILE") or DEFAULT_LOG_PATH)
     try:
         with _write_lock:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with path.open("a", encoding="utf-8") as stream:
-                stream.write(
-                    json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n"
+            handler = _get_file_handler(path)
+            if handler is not None:
+                handler.emit(
+                    logging.LogRecord(
+                        name=__name__,
+                        level=getattr(logging, level.upper(), logging.INFO),
+                        pathname="",
+                        lineno=0,
+                        msg=json.dumps(
+                            record, ensure_ascii=False, separators=(",", ":")
+                        ),
+                        args=(),
+                        exc_info=None,
+                    )
                 )
     except (OSError, ValueError) as error:
         # Do not include the path or exception message in development logs.

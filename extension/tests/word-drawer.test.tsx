@@ -149,6 +149,10 @@ describe('WordDrawer', () => {
     ).toBeTruthy();
     expect(clearAllButton.nextElementSibling).toBe(closeButton);
     fireEvent.click(clearAllButton);
+    // First click enters confirm mode, second click confirms
+    expect(onClearAll).not.toHaveBeenCalled();
+    const confirmButton = screen.getByRole('button', { name: 'Confirm delete all words' });
+    fireEvent.click(confirmButton);
     expect(onClearAll).toHaveBeenCalledTimes(1);
 
     // Unexpanded item exposes a save/unsave icon button
@@ -423,6 +427,14 @@ describe('WordDrawer', () => {
     expect(clearAllButton).not.toBeNull();
     expect(clearAllButton).not.toBeDisabled();
     fireEvent.click(clearAllButton!);
+    // First click enters confirm mode
+    expect(sendMessage).not.toHaveBeenCalledWith({ type: 'HISTORY_CLEAR' });
+    // Second click on the confirm button confirms
+    const confirmButton = shadow.querySelector(
+      'button[aria-label="Confirm delete all words"]',
+    ) as HTMLButtonElement | null;
+    expect(confirmButton).not.toBeNull();
+    fireEvent.click(confirmButton!);
 
     await waitFor(() => {
       expect(sendMessage).toHaveBeenCalledWith({ type: 'HISTORY_CLEAR' });

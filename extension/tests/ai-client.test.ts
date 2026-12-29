@@ -160,53 +160,27 @@ describe('AIClient', () => {
     expect(aiMetrics.snapshot().tasks.lookup.retries).toBe(1);
   });
 
-  it('retries an HTTP 400 response once and honors Retry-After', async () => {
+  it('does not retry HTTP 400 responses', async () => {
     const headers = new Headers({ 'Retry-After': '0' });
-    vi.mocked(fetch)
-      .mockResolvedValueOnce(response('', 400, headers))
-      .mockResolvedValueOnce(response('{"ok":true}'));
+    vi.mocked(fetch).mockResolvedValue(response('', 400, headers));
     const client = new AIClient();
 
-    await expect(client.request(options())).resolves.toMatchObject({
-      content: '{"ok":true}',
+    await expect(client.request(options())).rejects.toMatchObject({
+      code: 'generation_failed',
+      status: 400,
     });
-    expect(fetch).toHaveBeenCalledTimes(2);
-    expect(aiMetrics.snapshot().tasks.lookup.retries).toBe(1);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(aiMetrics.snapshot().tasks.lookup.retries).toBe(0);
   });
 
-  it('stops retrying HTTP 400 at the configured limit', async () => {
+  it('does not retry HTTP 400 even with maxRetries configured', async () => {
     vi.mocked(fetch).mockResolvedValue(response('', 400));
     const client = new AIClient();
 
     await expect(
       client.request(options({ maxRetries: 2, retryDelayMs: 0 })),
     ).rejects.toMatchObject({ code: 'generation_failed', status: 400 });
-    expect(fetch).toHaveBeenCalledTimes(3);
-  });
-
-  it('waits with exponential backoff between HTTP 400 retries', async () => {
-    vi.useFakeTimers();
-    const fetchMock = vi.mocked(fetch)
-      .mockResolvedValueOnce(response('', 400))
-      .mockResolvedValueOnce(response('', 400))
-      .mockResolvedValueOnce(response('{"ok":true}'));
-    const client = new AIClient();
-    const request = client.request(
-      options({ maxRetries: 2, retryDelayMs: 100 }),
-    );
-
-    await vi.advanceTimersByTimeAsync(0);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    await vi.advanceTimersByTimeAsync(99);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    await vi.advanceTimersByTimeAsync(199);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    await vi.advanceTimersByTimeAsync(1);
-
-    await expect(request).resolves.toMatchObject({ content: '{"ok":true}' });
-    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 
   it('cancels a queued request without starting its provider call', async () => {

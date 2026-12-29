@@ -141,7 +141,7 @@ class VerbForm(BaseModel):
 class WordEntry(BaseModel):
     """AI-generated lexical profile for the word in its sentence context."""
 
-    model_config = ConfigDict(str_strip_whitespace=True)
+    model_config = ConfigDict(str_strip_whitespace=True, populate_by_name=True)
 
     #  display label, e.g. "Werkwoord", "Zelfstandig naamwoord".
     part_of_speech: str = Field(min_length=1, max_length=64)
@@ -151,7 +151,7 @@ class WordEntry(BaseModel):
     #  transitivity label ("onovergankelijk", ...) or "" if n/a.
     transitivity: str = Field(default="", max_length=64)
     #  register label ("neutraal", "informeel", "formeel", ...).
-    register: str = Field(default="", max_length=64)
+    register_label: str = Field(default="", max_length=64, alias="register")
     # Concise  definition of the contextual sense.
     definition: str = Field(min_length=1, max_length=600)
     # English glosses (en) or simpler paraphrases (nl).
@@ -172,7 +172,7 @@ class WordEntry(BaseModel):
             raise ValueError("cefr must be one of A1, A2, B1, B2, C1, C2")
         return match.group(1)
 
-    @field_validator("mood", "transitivity", "register", mode="before")
+    @field_validator("mood", "transitivity", "register_label", mode="before")
     @classmethod
     def normalize_optional_label(cls, value: Any) -> str:
         if value is None:
@@ -251,10 +251,12 @@ class LexicalSense(BaseModel):
 
 
 class GeneratedEntry(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
     cefr: str
     mood: str = Field(default="", max_length=64)
     transitivity: str = Field(default="", max_length=64)
-    register: str = Field(default="", max_length=64)
+    register_label: str = Field(default="", max_length=64, alias="register")
     conjugation: list[str] = Field(default_factory=list, max_length=MAX_CONJUGATIONS)
     verb_forms: list[VerbForm] = Field(
         default_factory=list, max_length=MAX_CONJUGATIONS

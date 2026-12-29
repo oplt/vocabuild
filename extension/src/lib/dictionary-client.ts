@@ -159,8 +159,12 @@ export class DictionaryClient {
   ): Promise<Map<string, DictionaryEntry[]> | null> {
     const controller = new AbortController();
     const alreadyAborted = options.signal?.aborted === true;
-    if (!alreadyAborted && options.signal) {
-      options.signal.addEventListener('abort', () => controller.abort(), { once: true });
+    if (alreadyAborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    const onAbort = () => controller.abort();
+    if (options.signal) {
+      options.signal.addEventListener('abort', onAbort, { once: true });
     }
     const timeout = setTimeout(() => controller.abort(), options.timeoutMs);
     try {
@@ -181,6 +185,7 @@ export class DictionaryClient {
       return parseSections(payload);
     } finally {
       clearTimeout(timeout);
+      options.signal?.removeEventListener('abort', onAbort);
     }
   }
 
@@ -275,8 +280,20 @@ function cleanDefinition(raw: string): string {
     .replace(_TAG_RE, '')
     .replace(/\u00a0/g, ' ');
   text = text.replace(_ENTITY_RE, (_match, code) => {
-    if (code.startsWith('#x')) return String.fromCodePoint(parseInt(code.slice(2), 16));
-    if (code.startsWith('#')) return String.fromCodePoint(parseInt(code.slice(1), 10));
+    if (code.startsWith('#x')) {
+      const cp = parseInt(code.slice(2), 16);
+      if (Number.isInteger(cp) && cp >= 0 && cp <= 0x10FFFF) {
+        return String.fromCodePoint(cp);
+      }
+      return _match;
+    }
+    if (code.startsWith('#')) {
+      const cp = parseInt(code.slice(1), 10);
+      if (Number.isInteger(cp) && cp >= 0 && cp <= 0x10FFFF) {
+        return String.fromCodePoint(cp);
+      }
+      return _match;
+    }
     const map: Record<string, string> = {
       nbsp: ' ', quot: '"', apos: "'", amp: '&', lt: '<', gt: '>',
     };

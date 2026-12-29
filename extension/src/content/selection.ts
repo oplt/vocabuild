@@ -180,7 +180,7 @@ function getRangeRect(range: Range): DOMRect | null {
 }
 
 /** Current viewport rectangle of a live Range, or null if it is detached. */
-export function getAnchorFromRange(range: Range): AnchorRect | null {
+function getAnchorFromRange(range: Range): AnchorRect | null {
   const rect = getRangeRect(range);
   if (!rect) return null;
   return {
