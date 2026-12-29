@@ -73,13 +73,15 @@ describe('popup settings navigation', () => {
     expect(window.close).toHaveBeenCalledOnce()
   })
 
-  it('places page actions in the header as icon-only buttons', async () => {
+  it('places page actions below the stats as icon-only buttons', async () => {
     render(<Popup />)
     const header = await screen.findByRole('banner')
+    const navigation = await screen.findByRole('navigation', {name: 'Vocabuild pages'})
 
     for (const name of ['Save page to read later', 'Learning dashboard', 'Recent lookups', 'Settings']) {
       const button = await screen.findByRole('button', {name})
-      expect(header).toContainElement(button)
+      expect(header).not.toContainElement(button)
+      expect(navigation).toContainElement(button)
       expect(button).toHaveAttribute('aria-label', name)
       expect(button).not.toHaveTextContent(name)
     }

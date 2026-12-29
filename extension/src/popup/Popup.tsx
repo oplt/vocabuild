@@ -17,7 +17,6 @@ import {
     BookOpen,
     ChevronDown,
     History,
-    ArrowRight,
     BookmarkPlus,
     LineChart,
     Settings,
@@ -158,7 +157,7 @@ export function Popup() {
                 throw new Error('Open a web article before saving it.');
             }
             const response = await chrome.tabs.sendMessage(tab.id, {type: 'CAPTURE_READABLE_PAGE'}) as
-                {ok: true; draft: unknown} | {ok: false; error: string};
+                { ok: true; draft: unknown } | { ok: false; error: string };
             if (!response?.ok) throw new Error(response?.error ?? 'Could not read this page.');
             await extensionStorage.set(READ_DRAFT_KEY, normalizeReadDraft(response.draft));
             openPage(PAGES.reader);
@@ -181,7 +180,7 @@ export function Popup() {
                 throw new Error('Open a webpage to view recent lookups.');
             }
             const response = await chrome.tabs.sendMessage(tab.id, {type: 'OPEN_WORD_DRAWER'}) as
-                {ok: true} | {ok: false; error?: string} | undefined;
+                { ok: true } | { ok: false; error?: string } | undefined;
             if (!response?.ok) {
                 throw new Error(response?.error ?? 'Could not open recent lookups on this page.');
             }
@@ -213,8 +212,8 @@ export function Popup() {
             aria-label="Vocabuild"
             aria-busy={busy}
             sx={{
-                width: 340,
-                maxWidth: '100vw',
+                width: 250,
+                maxWidth: 800,
                 boxSizing: 'border-box',
                 p: 2,
                 display: 'flex',
@@ -242,47 +241,44 @@ export function Popup() {
                 <Typography component="h1" sx={{fontSize: 19, fontWeight: 750, letterSpacing: '-0.4px', flex: 1}}>
                     vocabuild
                 </Typography>
-                <Box component="nav" aria-label="Vocabuild pages" sx={{display: 'flex', gap: 0.25}}>
-
-                    <NavIcon icon={<BookmarkPlus size={15}/>} label="Save page to read later"
-                             disabled={pageBusy}
-                             onClick={() => void capturePage()}/>
-                    <NavIcon icon={<LineChart size={15}/>} label="Learning dashboard"
-                             onClick={() => openPage(PAGES.dashboard)}/>
-                    <NavIcon icon={<History size={15}/>} label="Recent lookups"
-                             disabled={pageBusy}
-                             onClick={() => void openRecentLookups()}/>
-                    <NavIcon icon={<Settings size={15}/>} label="Settings"
-                             onClick={() => openPage(PAGES.settings)}/>
-                </Box>
             </Box>
 
-            <Box>
-                <Typography component="label" htmlFor="popup-language" sx={{display: 'block', fontSize: 12, fontWeight: 600, mb: 0.75}}>
-                    Learning language
+            <Box sx={{display: 'flex', alignItems: 'center', gap: 1}}>
+                <Typography
+                    component="label"
+                    htmlFor="popup-language"
+                    sx={{fontSize: 12, fontWeight: 600, flexShrink: 0, whiteSpace: 'nowrap'}}
+                >
+                    Translate to
                 </Typography>
                 <Select
-                    fullWidth
                     size="small"
                     value={lang}
                     disabled={settingsDisabled}
                     onChange={(event) => isTargetLang(event.target.value) && void changeLang(event.target.value)}
-                    IconComponent={(props) => <ChevronDown size={18} {...props}/>}
+                    IconComponent={(props) => <ChevronDown size={12} {...props}/>}
                     renderValue={() => langLabel}
-                    inputProps={{id: 'popup-language', 'aria-label': 'Learning language'}}
+                    inputProps={{id: 'popup-language', 'aria-label': 'Translate to'}}
                     sx={{
-                        borderRadius: '2px', bgcolor: 'background.paper', fontSize: 14,
-                        '& .MuiSelect-select': {py: 1.25},
+                        flex: 1,              // fill remaining space (replaces fullWidth)
+                        minWidth: 0,
+                        borderRadius: '2px',
+                        bgcolor: 'background.paper',
+                        fontSize: 14,
+                        '& .MuiSelect-select': {py: 0.5},
                     }}
-                    MenuProps={{PaperProps: {sx: {maxHeight: 300, borderRadius: '2px'}}}}
+                    MenuProps={{PaperProps: {sx: {borderRadius: '2px'}}}}
                 >
                     {TARGET_LANG_OPTIONS.map((option) => (
-                        <MenuItem key={option.value} value={option.value}>{option.label}</MenuItem>
+                        <MenuItem key={option.value} value={option.value}
+                                  sx={{fontSize: 14, minHeight: 0, py: 0.5, px: 1.25, lineHeight: 1.5}}
+                        >{option.label}</MenuItem>
                     ))}
                 </Select>
             </Box>
 
-            <Box component="section" aria-labelledby="popup-today" sx={{display: 'flex', flexDirection: 'column', gap: 1.25}}>
+            <Box component="section" aria-labelledby="popup-today"
+                 sx={{display: 'flex', flexDirection: 'column', gap: 1.25}}>
                 <Box sx={{display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 1}}>
                     <Typography id="popup-today" component="h2" sx={{fontSize: 14, fontWeight: 650}}>
                         Today's goal
@@ -299,7 +295,12 @@ export function Popup() {
                         value={goalPercent}
                         aria-label="Daily goal progress"
                         aria-valuetext={`${stats.goalDone} of ${stats.goalTarget} words`}
-                        sx={{height: 6, borderRadius: '2px', bgcolor: 'action.hover', '& .MuiLinearProgress-bar': {borderRadius: '2px'}}}
+                        sx={{
+                            height: 6,
+                            borderRadius: '2px',
+                            bgcolor: 'action.hover',
+                            '& .MuiLinearProgress-bar': {borderRadius: '2px'}
+                        }}
                     />
                 ) : null}
 
@@ -316,23 +317,23 @@ export function Popup() {
                                 onClick={() => openPage(PAGES.review)} separated/>
                 </Box>
 
-                <Button
-                    variant="contained"
-                    fullWidth
-                    disableElevation
-                    disabled={busy}
-                    endIcon={busy ? undefined : <ArrowRight size={18} style={{transform: isRtlLanguage(lang) ? 'rotate(180deg)' : undefined}}/>}
-                    onClick={() => openPage(caughtUp ? PAGES.vocabulary : PAGES.review)}
-                    sx={{minHeight: 44, fontSize: 14, fontWeight: 700, mt: 0.25}}
-                >
-                    {busy ? 'Loading your words…' : caughtUp ? 'Explore your vocabulary' : stats
-                        ? `Review ${numberFormat.format(stats.dueCount)} ${stats.dueCount === 1 ? 'word' : 'words'}`
-                        : 'Open review'}
-                </Button>
+                <Box component="nav" aria-label="Vocabuild pages"
+                     sx={{display: 'flex', justifyContent: 'space-between', py: 1.25, px: 1.25}}>
+                    <NavIcon icon={<BookmarkPlus size={30}/>} label="Save page to read later"
+                             disabled={pageBusy}
+                             onClick={() => void capturePage()}/>
+                    <NavIcon icon={<LineChart size={30}/>} label="Learning dashboard"
+                             onClick={() => openPage(PAGES.dashboard)}/>
+                    <NavIcon icon={<History size={30}/>} label="Recent lookups"
+                             disabled={pageBusy}
+                             onClick={() => void openRecentLookups()}/>
+                    <NavIcon icon={<Settings size={30}/>} label="Settings"
+                             onClick={() => openPage(PAGES.settings)}/>
+                </Box>
                 <Typography role="status" sx={{fontSize: 12, textAlign: 'center', minHeight: 18}}>
                     {busy ? 'Getting your learning progress' : caughtUp ? 'All caught up. No words due for review.'
                         : stats && stats.reviewMinutes > 0 ? `About ${numberFormat.format(stats.reviewMinutes)} ${stats.reviewMinutes === 1 ? 'minute' : 'minutes'}`
-                        : stats ? 'A quick practice session' : 'Progress is unavailable. You can still open review.'}
+                            : stats ? 'A quick practice session' : 'Progress is unavailable. You can still open review.'}
                 </Typography>
             </Box>
 
@@ -343,9 +344,7 @@ export function Popup() {
                     <Typography id="enabled-label" sx={{fontSize: 13, fontWeight: 600}}>
                         {enabled ? 'Enabled on websites' : 'Paused on websites'}
                     </Typography>
-                    <Typography id="enabled-description" sx={{fontSize: 12, mt: 0.25}}>
-                        {saving ? 'Saving preferences…' : 'Applies across websites'}
-                    </Typography>
+
                 </Box>
                 <Switch
                     color="success"
@@ -358,7 +357,8 @@ export function Popup() {
 
             {pageBusy && <Typography role="status" sx={{fontSize: 12}}>Opening your reading tools…</Typography>}
             {result && (
-                <Alert severity={result.ok ? 'success' : 'error'} onClose={() => setResult(null)} sx={{fontSize: 13, borderRadius: '2px'}}>
+                <Alert severity={result.ok ? 'success' : 'error'} onClose={() => setResult(null)}
+                       sx={{fontSize: 13, borderRadius: '2px'}}>
                     {result.ok ? 'Saved. Connection succeeded.' : result.error.message}
                 </Alert>
             )}
@@ -385,7 +385,12 @@ function StatButton({label, value, loading, onClick, separated = false}: {
             }}
         >
             {loading ? <Skeleton width={38} height={28} animation={false}/> : (
-                <Typography component="span" sx={{fontSize: 22, fontWeight: 750, lineHeight: 1.3, fontVariantNumeric: 'tabular-nums'}}>{value}</Typography>
+                <Typography component="span" sx={{
+                    fontSize: 22,
+                    fontWeight: 750,
+                    lineHeight: 1.3,
+                    fontVariantNumeric: 'tabular-nums'
+                }}>{value}</Typography>
             )}
             <Typography component="span" sx={{fontSize: 12, fontWeight: 400}}>{label}</Typography>
         </Button>
