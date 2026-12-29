@@ -20,12 +20,10 @@ import {
   Pin,
   PinOff,
   Sparkles,
-  Wrench,
   X,
 } from "lucide-react";
 
 import { getLexicalGloss } from "../lib/lookup";
-import { getTranslationLabel } from "../lib/settings";
 import { loadUnifiedSettings } from "../lib/settings-repository";
 import { normalizePartOfSpeech } from "../lib/word-identity";
 import type { LookupResult, Meaning, TargetLang, VerbForm } from "../lib/types";
@@ -677,7 +675,7 @@ function ExampleSentences({
                 overflowWrap: "anywhere",
               }}
             >
-              {translation}
+              {translation !== sentence ? translation : null}
             </Typography>
           </Box>
         );
@@ -719,33 +717,6 @@ function VerbForms({ forms }: { forms: readonly VerbForm[] }) {
   );
 }
 
-function DiagnosticsRow({ term, value }: { term: string; value: ReactNode }) {
-  return (
-    <Box sx={{ display: "flex", justifyContent: "space-between", gap: 2 }}>
-      <Typography
-        component="dt"
-        variant="caption"
-        color="text.secondary"
-        sx={{ lineHeight: 1.5 }}
-      >
-        {term}
-      </Typography>
-      <Typography
-        component="dd"
-        variant="caption"
-        sx={{
-          m: 0,
-          lineHeight: 1.5,
-          fontFamily: "monospace",
-          textAlign: "right",
-        }}
-      >
-        {value}
-      </Typography>
-    </Box>
-  );
-}
-
 interface WordContext {
   /** Sentence the word was selected from, in the source language. */
   sentence: string;
@@ -782,7 +753,6 @@ export interface WordCardProps {
 export function WordCard({
   data,
   targetLang,
-  cached,
   onClose,
   cardRef,
   maxHeight,
@@ -801,8 +771,6 @@ export function WordCard({
 }: WordCardProps) {
   const [exploreOpen, setExploreOpen] = useState(false);
   const exploreId = useId();
-  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
-  const diagnosticsId = useId();
   const [pronunciationRate, setPronunciationRate] = useState(1);
   const [autoPlayPronunciation, setAutoPlayPronunciation] = useState(false);
   const [pronunciationReady, setPronunciationReady] = useState(false);
@@ -833,12 +801,10 @@ export function WordCard({
 
   useEffect(() => {
     setExploreOpen(false);
-    setDiagnosticsOpen(false);
   }, [data.word, data.language, targetLang]);
 
   const groups = groupMeanings(data.meanings);
   const senseSummary = data.sense_summary?.trim() ?? "";
-  const translationLabel = getTranslationLabel(targetLang);
   const sources = Array.from(
     new Set(
       data.meanings
@@ -893,6 +859,11 @@ export function WordCard({
       : false;
   const hasMoreExamples = moreExamples.length > 0;
 
+  const hasDetails = Boolean(
+    hasMoreExamples || data.senseNote?.trim() || verbForms.length ||
+    (onMoreExamples && data.examples.length < 5),
+  );
+
   const detailsToggle = (
     <Button
       type="button"
@@ -920,7 +891,7 @@ export function WordCard({
         color: "text.primary",
       }}
     >
-      More details
+      {hasMoreExamples ? `More examples (${moreExamples.length})` : "Usage and examples"}
     </Button>
   );
 
@@ -975,6 +946,22 @@ export function WordCard({
             </Typography>
           ) : null}
         </Box>
+      ) : null}
+
+      {embedded && gloss && gloss.toLowerCase() !== data.word.toLowerCase() ? (
+        <Typography lang={targetLang} sx={{ mt: 1, fontSize: 16, fontWeight: 600 }}>
+          {gloss}
+        </Typography>
+      ) : null}
+      {explanation ? (
+        <Typography sx={{ mt: 1, fontSize: 15, lineHeight: 1.55 }}>
+          {explanation}
+        </Typography>
+      ) : null}
+      {embedded && sources ? (
+        <Typography variant="caption" color="text.secondary">
+          Dictionary: {sources}
+        </Typography>
       ) : null}
 
       {!data.lexical ? (
@@ -1035,7 +1022,7 @@ export function WordCard({
             />
             <CopyButton text={context.sentence} />
           </Box>
-          {context.translation ? (
+          {context.translation && context.translation.trim() !== context.sentence.trim() ? (
             <Typography
               variant="body2"
               component="p"
@@ -1068,7 +1055,7 @@ export function WordCard({
         </Box>
       ) : null}
 
-      {detailsToggle}
+      {hasDetails ? detailsToggle : null}
       <Box id={exploreId}>
         <Collapse
           in={exploreOpen}
@@ -1076,24 +1063,12 @@ export function WordCard({
           unmountOnExit
         >
           <Box sx={{ mt: 1, display: "flex", flexDirection: "column", gap: 2 }}>
-            {data.senseNote?.trim() || explanation || verbForms.length > 0 ? (
+            {data.senseNote?.trim() || verbForms.length > 0 ? (
               <Box component="section" aria-label="Grammar and usage">
 
                 {data.senseNote?.trim() ? (
                   <Typography variant="body2" sx={{ lineHeight: 1.6 }}>
                     {data.senseNote}
-                  </Typography>
-                ) : null}
-                {explanation ? (
-                  <Typography
-                    variant="body2"
-                    sx={{
-                      mt: data.senseNote?.trim() ? 1 : 0,
-                      lineHeight: 1.6,
-                      overflowWrap: "anywhere",
-                    }}
-                  >
-                    {explanation}
                   </Typography>
                 ) : null}
                 <VerbForms forms={verbForms} />
@@ -1105,21 +1080,6 @@ export function WordCard({
 
             {hasMoreExamples ? (
               <Box component="section" aria-label="More examples">
-                <Typography
-                  variant="subtitle2"
-                  component="h3"
-                  sx={{ lineHeight: 1.4 }}
-                >
-                  More examples
-                  <Typography
-                    component="span"
-                    variant="caption"
-                    color="text.secondary"
-                    sx={{ ml: 0.75, fontWeight: 400 }}
-                  >
-                    {translationLabel}
-                  </Typography>
-                </Typography>
                 <ExampleSentences
                   examples={moreExamples}
                   word={data.word}
@@ -1142,116 +1102,10 @@ export function WordCard({
                 }}
                 sx={{ mt: 1.5, alignSelf: "flex-start", textTransform: "none" }}
               >
-                {moreExamplesLoading ? "Generating examples…" : "More examples"}
+                {moreExamplesLoading ? "Generating examples…" : "Generate more examples"}
               </Button>
             ) : null}
 
-            {groups.length === 0 &&
-            !hasMoreExamples &&
-            !explanation &&
-            !data.senseNote?.trim() &&
-            verbForms.length === 0 ? (
-              <Typography
-                variant="body2"
-                color="text.secondary"
-                sx={{ lineHeight: 1.5 }}
-              >
-                Nothing more to explore for this word yet.
-              </Typography>
-            ) : null}
-
-            <Box
-              component="section"
-              aria-label="Technical diagnostics"
-              sx={{ borderTop: "1px solid", borderColor: "divider", pt: 1 }}
-            >
-              <Button
-                type="button"
-                size="small"
-                onClick={() => setDiagnosticsOpen((open) => !open)}
-                aria-expanded={diagnosticsOpen}
-                aria-controls={diagnosticsId}
-                startIcon={
-                  <Wrench size={14} strokeWidth={2} aria-hidden="true" />
-                }
-                endIcon={
-                  <ChevronDown
-                    size={14}
-                    strokeWidth={2}
-                    aria-hidden="true"
-                    style={{
-                      transition: reduceMotion
-                        ? "none"
-                        : "transform 180ms ease",
-                      transform: diagnosticsOpen ? "rotate(180deg)" : "none",
-                    }}
-                  />
-                }
-                sx={{
-                  px: 0.75,
-                  ml: -0.75,
-                  textTransform: "none",
-                  fontSize: "0.8rem",
-                  fontWeight: 500,
-                  color: "text.secondary",
-                  "&:hover": { color: "text.primary", bgcolor: "action.hover" },
-                }}
-              >
-                Technical diagnostics
-              </Button>
-              <Box id={diagnosticsId}>
-                <Collapse
-                  in={diagnosticsOpen}
-                  timeout={reduceMotion ? 0 : 160}
-                  unmountOnExit
-                >
-                  <Box
-                    component="dl"
-                    sx={{
-                      m: 0,
-                      mt: 0.75,
-                      p: 1.25,
-                      borderRadius: "8px",
-                      bgcolor: "background.default",
-                      display: "flex",
-                      flexDirection: "column",
-                      gap: 0.5,
-                    }}
-                  >
-                    <DiagnosticsRow
-                      term="Lookup cache"
-                      value={cached ? "hit (cached)" : "miss (fresh)"}
-                    />
-                    <DiagnosticsRow
-                      term="Dictionary sources"
-                      value={sources || "none"}
-                    />
-                    <DiagnosticsRow
-                      term="Dictionary senses"
-                      value={data.meanings.length}
-                    />
-                    <DiagnosticsRow
-                      term="Meaning provenance"
-                      value={
-                        gloss
-                          ? glossProvenance === "ai"
-                            ? "AI"
-                            : "dictionary"
-                          : "none"
-                      }
-                    />
-                    <DiagnosticsRow
-                      term="AI examples"
-                      value={data.examples.length}
-                    />
-                    <DiagnosticsRow
-                      term="Languages"
-                      value={`${data.language} → ${targetLang}`}
-                    />
-                  </Box>
-                </Collapse>
-              </Box>
-            </Box>
           </Box>
         </Collapse>
       </Box>

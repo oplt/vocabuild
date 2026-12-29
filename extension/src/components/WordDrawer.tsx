@@ -13,6 +13,7 @@ import {
   ButtonBase,
   Collapse,
   IconButton,
+  InputBase,
   Paper,
   Tooltip,
   Typography,
@@ -115,7 +116,8 @@ function getItemSummary(result?: LookupResult): string {
     ?.definition.trim();
   const gloss = dictionaryGloss || getLexicalGloss(result);
   const pos = result.lexical?.partOfSpeech || result.entry?.part_of_speech;
-  return [pos?.toLowerCase(), gloss].filter(Boolean).join(' · ');
+  const repeats = gloss?.toLowerCase() === result.word.toLowerCase();
+  return [pos?.toLowerCase(), repeats ? '' : gloss].filter(Boolean).join(' · ');
 }
 
 function getCarouselWrappedKeys(
@@ -166,6 +168,9 @@ export function WordDrawer({
   onMoreExamples,
 }: WordDrawerProps) {
   const titleId = useId();
+  const [query, setQuery] = useState('');
+  const [confirmClear, setConfirmClear] = useState(false);
+  const needle = items.length >= 5 ? query.trim().toLowerCase() : '';
   const reduceMotion = useMediaQuery('(prefers-reduced-motion: reduce)');
   const maxCardHeight =
     typeof window !== 'undefined' ? Math.max(360, window.innerHeight - 140) : 640;
@@ -533,18 +538,19 @@ export function WordDrawer({
           borderColor: 'divider',
         }}
       >
-        <Box sx={{ display: 'flex', alignItems: 'baseline', gap: 1, minWidth: 0 }}>
+        <Box sx={{ minWidth: 0 }}>
           <Typography
             id={titleId}
             variant="subtitle1"
             component="h1"
-            sx={{ fontWeight: 700, lineHeight: 1.3 }}
+            sx={{ display: 'inline', mr: 1, fontWeight: 700, lineHeight: 1.3 }}
           >
             Vocabuild
           </Typography>
           <Typography variant="caption" color="text.secondary">
             {items.length} {items.length === 1 ? 'word' : 'words'}
           </Typography>
+          <LanguagePair from={headerSourceLang} to={headerTargetLang} />
         </Box>
 
         <Box
@@ -555,8 +561,6 @@ export function WordDrawer({
             flexShrink: 0,
           }}
         >
-          <LanguagePair from={headerSourceLang} to={headerTargetLang} />
-
           <Tooltip
             title={CONTENT_DISCLAIMER}
             arrow
@@ -570,7 +574,7 @@ export function WordDrawer({
                 flexShrink: 0,
                 width: 32,
                 height: 32,
-                borderRadius: '1px',
+                borderRadius: '8px',
                 color: 'text.secondary',
                 '&:hover': { color: 'text.primary', bgcolor: 'action.hover' },
               }}
@@ -582,20 +586,28 @@ export function WordDrawer({
           <IconButton
             type="button"
             size="small"
-            aria-label="Delete all words"
+            aria-label={confirmClear ? 'Confirm delete all words' : 'Delete all words'}
             title="Delete all words"
             disabled={items.length === 0}
-            onClick={() => onClearAll?.()}
+            onClick={() => {
+              if (confirmClear) onClearAll?.();
+              setConfirmClear(!confirmClear);
+            }}
+            onBlur={() => setConfirmClear(false)}
             sx={{
               flexShrink: 0,
-              width: 32,
+              minWidth: 32,
               height: 32,
-              borderRadius: '1px',
-              color: 'text.secondary',
+              borderRadius: '8px',
+              color: confirmClear ? 'error.main' : 'text.secondary',
               '&:hover': { color: 'error.main', bgcolor: 'action.hover' },
             }}
           >
-            <Trash2 size={16} strokeWidth={2} aria-hidden="true" />
+            {confirmClear ? (
+              <Typography variant="caption">Delete all?</Typography>
+            ) : (
+              <Trash2 size={16} aria-hidden="true" />
+            )}
           </IconButton>
 
           <IconButton
@@ -608,7 +620,7 @@ export function WordDrawer({
               flexShrink: 0,
               width: 36,
               height: 36,
-              borderRadius: '1px',
+              borderRadius: '8px',
               color: 'text.primary',
               '&:hover': { bgcolor: 'action.hover' },
             }}
@@ -667,6 +679,17 @@ export function WordDrawer({
         <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
 
 
+          {items.length >= 5 ? (
+            <InputBase
+              type="search"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="Search your words"
+              inputProps={{ 'aria-label': 'Search your words' }}
+              sx={{ px: 1.5, py: 0.5, border: '1px solid', borderColor: 'divider', borderRadius: '8px' }}
+            />
+          ) : null}
+
           {items.length === 0 && activeLookup.phase === 'idle' ? (
             <Typography variant="body2" color="text.secondary" sx={{ p: 1 }}>
               Select any word on the page to look it up and add it to this drawer.
@@ -693,11 +716,13 @@ export function WordDrawer({
                   }
                 }}
                 sx={{
-                  borderRadius: '1px',
+                  borderRadius: '8px',
                   border: '1px solid',
                   borderColor: isExpanded ? 'primary.main' : 'divider',
+                  display: item.word.toLowerCase().includes(needle) ? 'block' : 'none',
                   bgcolor: 'background.paper',
-                  overflow: 'hidden',
+                  overflow: 'clip',
+                  flexShrink: 0,
                 }}
               >
                 <Box
@@ -706,7 +731,10 @@ export function WordDrawer({
                     alignItems: 'center',
                     gap: 0.5,
                     pr: 1,
-                    '&:hover': { bgcolor: 'action.hover' },
+                    position: 'sticky',
+                    top: -12,
+                    zIndex: 1,
+                    bgcolor: 'background.paper',
                   }}
                 >
                   <ButtonBase
@@ -796,7 +824,7 @@ export function WordDrawer({
                       flexShrink: 0,
                       width: 32,
                       height: 32,
-                      borderRadius: '1px',
+                      borderRadius: '8px',
                       color: isSaved ? 'primary.main' : 'text.secondary',
                       '&:hover': { color: 'text.primary', bgcolor: 'action.hover' },
                     }}
@@ -818,12 +846,12 @@ export function WordDrawer({
                       flexShrink: 0,
                       width: 32,
                       height: 32,
-                      borderRadius: '1px',
+                      borderRadius: '8px',
                       color: 'text.secondary',
                       '&:hover': { color: 'error.main', bgcolor: 'action.hover' },
                     }}
                   >
-                    <X size={16} strokeWidth={2} aria-hidden="true" />
+                    <Trash2 size={16} strokeWidth={2} aria-hidden="true" />
                   </IconButton>
                 </Box>
 
@@ -858,7 +886,6 @@ export function WordDrawer({
                         onClose={onClose}
                         maxHeight={maxCardHeight}
                         saved={isSaved}
-                        onToggleSave={() => onToggleSave(item)}
                         onMoreExamples={
                           item.result.examples.length < 5 && onMoreExamples
                             ? () => onMoreExamples(item)
